@@ -343,7 +343,18 @@ def source_snapshot(workspace, changes):
             for name, files in changes.items()}
 
 
-def check_e2e_result(path, project, started, baseline=None):
+def check_e2e_result(path, project, started, baseline=None, output_root=None):
+    if output_root is not None:
+        output_root = Path(output_root)
+        if output_root.is_symlink() or not path.resolve().is_relative_to(output_root.resolve()):
+            raise ValueError("The E2E artifact must remain inside the invocation output directory.")
+        current = path
+        while current != output_root:
+            if current.is_symlink():
+                raise ValueError("The E2E artifact path contains a symlink.")
+            if current.parent == current:
+                raise ValueError("The E2E artifact escaped its output directory.")
+            current = current.parent
     if path.parent.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * 1024 * 1024 or path.stat().st_mtime < started:
         raise ValueError("The E2E verification did not produce a fresh bounded result file.")
     result = json.loads(path.read_text())
@@ -419,7 +430,7 @@ def verify(config, task, workspace, private, commits, remaining, changes=None):
         if check["kind"] == "e2e":
             project = check.get("project", task["project"])
             baseline = task["evidence"].get("last_executed") if project == task["project"] else None
-            receipt.update(check_e2e_result(result_file, project, started, baseline))
+            receipt.update(check_e2e_result(result_file, project, started, baseline, workspace / "output"))
         receipts.append(receipt)
     return receipts
 
