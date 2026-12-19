@@ -203,6 +203,27 @@ class ResultTests(TemporaryTests):
         with self.assertRaises(ValueError):
             check_e2e_result(path, "node", time.time() - 10, baseline)
 
+    def test_e2e_artifact_must_stay_beneath_private_output_even_through_symlink(self):
+        output = self.root / "output"
+        output.mkdir()
+        outside = self.root / "outside"
+        outside.write_text(json.dumps({"status": "passed", "cases": [executed_case()]}))
+        (output / "nested").symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            check_e2e_result(output / "nested/outside", "node", time.time() - 10, output_root=output)
+        with self.assertRaises(ValueError):
+            check_e2e_result(outside, "node", time.time() - 10, output_root=output)
+
+    def test_e2e_artifact_rejects_symlinked_output_root(self):
+        actual = self.root / "actual-output"
+        actual.mkdir()
+        output = self.root / "output"
+        output.symlink_to(actual, target_is_directory=True)
+        path = actual / "node.json"
+        path.write_text(json.dumps({"status": "passed", "cases": [executed_case()]}))
+        with self.assertRaises(ValueError):
+            check_e2e_result(path, "node", time.time() - 10, output_root=output)
+
     def test_malformed_e2e_data_is_rejected_as_invalid_evidence(self):
         for invalid in ([], {"cases": "not-an-array"}, {"cases": ["not-a-case"]}):
             path = self.root / "malformed.json"
