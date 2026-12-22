@@ -1,12 +1,13 @@
 name: YeYing GitHub PR Status
 
 on:
-  pull_request_target:
+  workflow_run:
+    workflows:
+      - Check
     types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
+      - completed
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       pull_request_number:
@@ -28,10 +29,11 @@ permissions:
 jobs:
   pr-status:
     name: Collect PR review evidence
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
 
     steps:
-      # pull_request_target checks out the base repository's default branch.
+      # workflow_run and workflow_dispatch check out the trusted default branch.
       # Never replace this with the untrusted pull-request head checkout.
       - name: Checkout trusted Skill code
         uses: actions/checkout@v4
@@ -48,8 +50,8 @@ jobs:
 
       - name: Configure the PR route
         env:
-          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || inputs.head_repository }}
-          BASE_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name || inputs.head_repository }}
+          BASE_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
 
@@ -93,17 +95,21 @@ jobs:
 
       - name: Read reviews, feedback, and checks
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request_number }}
+          PR_NUMBER: ${{ inputs.pull_request_number }}
         run: |
           set -euo pipefail
-          case "$PR_NUMBER" in
-            ''|*[!0-9]*) echo "PR number must be a positive integer" >&2; exit 2 ;;
-          esac
-          test "$PR_NUMBER" -gt 0
 
+          set --
+          if [ -n "$PR_NUMBER" ]; then
+            case "$PR_NUMBER" in
+              *[!0-9]*) echo "PR number must be a positive integer" >&2; exit 2 ;;
+            esac
+            test "$PR_NUMBER" -gt 0
+            set -- --number "$PR_NUMBER"
+          fi
           python3 skills/yeying-github/scripts/github_review.py pr-status \
             --config .github-review-config.toml \
-            --number "$PR_NUMBER" \
+            "$@" \
             --output review-pr-status.json
 
       - name: Upload read-only evidence
