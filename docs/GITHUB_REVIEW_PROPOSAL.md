@@ -176,7 +176,7 @@ PR 的评论、review 和 CI 状态绑定其来源 URL、获取时间及所针�
 | GitHub Actions 只读接入 | `.github/workflows/yeying-github-pr-status.yml` 在 PR 事件中采集状态并保存 Artifact | 使用可信默认分支代码，不检出或执行 PR head，权限保持只读 |
 | 后续评估 | 按需支持用户授权的评论或 review 写操作 | 明确授权、幂等策略、最小权限及审计记录 |
 
-本轮实现包括只读预检、PR 状态读取和本地反馈跟踪，不修改 GitHub PR 状态。
+本轮实现包括只读预检、PR 状态读取、本地反馈跟踪和 GitHub Actions 只读 Workflow。发布命令按用户授权完成了提交发布和 PR 元数据更新，审查脚本与 Workflow 本身不执行 GitHub 写操作。
 
 ## 验收标准
 
@@ -204,7 +204,7 @@ PR 的评论、review 和 CI 状态绑定其来源 URL、获取时间及所针�
 
 ## 本轮验证结果
 
-2026-12-22 已完成本地实现验证，全部 GitHub 操作保持只读。
+2026-12-22 已完成本地实现验证，审查和 Workflow 验证保持只读，发布操作按用户授权完成。
 
 | 验证 | 结果 |
 | --- | --- |
@@ -215,8 +215,8 @@ PR 的评论、review 和 CI 状态绑定其来源 URL、获取时间及所针�
 | GitHub Actions Workflow YAML | 使用 PyYAML 检查触发器、只读权限、可信 checkout、PR 状态命令和 Artifact 步骤 |
 | `git diff --check` 与新文件检查 | 补丁格式检查通过 |
 | 临时 Git 仓库集成验证 | 上游与 Fork 分叉时只采集共同祖先到 head 的差异，Git 引用与工作区保持不变 |
-| 真实仓库预检 | 因本轮未提交改动而得到 `blocked`，远端基线证据为 `current`，未将证据采集判为代码审查通过 |
-| 真实 GitHub 只读联调 | 读取现有 Marketplace PR #28 成功，社区及 Fork 两端检查均可见，读取结束时快照为 `current` |
+| 真实仓库预检 | 提交前的脏工作区预检按预期阻断，提交后的 preflight 为 `evidence_ready` 且 `evidence_status=current` |
+| 真实 GitHub 只读联调 | PR #28 发布后读取成功，head 为 `0c2142e27637e0ced9c14ba3ef055eeca82f76ff`，社区及 Fork 两端检查均可见，快照为 `current` |
 | 本地 tracker | CLI 与单元测试验证逐项更新、历史保留、线程重开、旧报告拒绝及 `0600` 文件权限 |
 
-真实 PR 联调针对既有提交，仅用于核验读取能力。本轮实现尚未提交或发布为新 PR。现有 PR 的检查结果不代表本轮新增代码已在远端 CI 验证。规则集、完整必需检查策略、临时合并提交检查、GitHub 评论写入和自动修复不在本轮验证范围。
+本轮实现已发布到 [Marketplace PR #28](https://github.com/yeying-community/marketplace/pull/28)。API 发布将本地提交 `0d93020` 重建为远端提交 `0c2142e27637e0ced9c14ba3ef055eeca82f76ff`，并完成文件树校验。PR 当前读取结果为 `evidence_status=current`、`check_status=passed`、`feedback_status=none`、`review_status=unknown`、`mergeability=ready`。规则集、完整必需检查策略、临时合并提交检查、GitHub 评论写入和自动修复不在本轮验证范围。新增的 `pull_request_target` Workflow 要在合并到 base 默认分支后才会对后续 PR 触发，本 PR 不会使用自身尚未合入的 Workflow。
