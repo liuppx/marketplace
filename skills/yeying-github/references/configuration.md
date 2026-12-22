@@ -220,6 +220,10 @@ Fine-grained PAT：
 
 Workflow 生成的报告是单次 Artifact。它不等同于本地反馈 tracker，也不改变仓库 ruleset 或必需检查策略。采集 Workflow 在自身仍执行时，报告可能显示该 Workflow 的 check 为 `pending`。
 
+Workflow 也提供手动运行入口。使用 Actions 页面填写正整数 PR 编号和 PR head 仓库 `owner/name`，例如 `28` 和 `liuppx/marketplace`。脚本会再次验证 head/base 仓库和分支是否匹配，不匹配时会失败。
+
+`.github/workflows/check.yml` 安装 Python 3.12 并运行 `python3 -m unittest discover -s skills/yeying-github/tests -v`。这样 PR 和 `main` 推送都会验证 Skill 脚本测试，以及原有的 Marketplace 构建。
+
 ## 安全规则
 
 - 配置文件包含任一 Token 时必须是 `0600` 或更严格。

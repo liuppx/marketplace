@@ -10,7 +10,7 @@
 
 ## 实施状态
 
-当前实现已完成本地开发验证，真实 GitHub 只读联调结果见文末。首批实现提供 `github_review.py preflight` 收集 SHA 绑定的本地证据，交由 Agent 对完整差异进行人工代码审查。`github_review.py pr-status` 读取并汇总 PR reviews、评论、review threads、check runs 和 commit statuses。仓库新增只读 GitHub Actions Workflow，使用 `pull_request_target` 从社区仓库默认分支执行可信脚本，并把 PR 状态报告保存为 Artifact。`feedback-sync` 与 `feedback-update` 在本地维护逐项处置状态、理由、修复 SHA 和历史。脚本不替代 Agent 的代码判断，也不执行 GitHub 写操作。评论自动回复、修复提交和 GitHub 线程写入仍未实现。
+当前实现提供 `github_review.py preflight` 收集 SHA 绑定的本地证据，交由 Agent 对完整差异进行审查。`github_review.py pr-status` 读取并汇总 PR reviews、评论、review threads、check runs 和 commit statuses。只读 GitHub Actions Workflow 使用 `pull_request_target` 从社区仓库默认分支执行可信脚本，并把 PR 状态报告保存为 Artifact，支持 PR 事件触发和手动指定 PR。通用 Check Workflow 同时运行 Marketplace 检查及 yeying-github Python 单元测试。`feedback-sync` 与 `feedback-update` 在本地维护逐项处置状态、理由、修复 SHA 和历史。评论自动回复、修复提交和 GitHub 线程写入仍未实现。
 
 ## 范围
 
@@ -173,7 +173,7 @@ PR 的评论、review 和 CI 状态绑定其来源 URL、获取时间及所针�
 | 第一阶段 | `github_review.py preflight` 采集本地只读发布前证据，Agent 检查完整差异 | 单元测试覆盖范围计算、证据失效和不完整结果。代码审查状态需由 Agent 单独形成 |
 | 第二阶段 | `github_review.py pr-status` 读取 PR reviews、评论线程、检查和合并状态 | 分页、权限失败、Draft、外部检查和过期状态测试通过。不可见的必需检查策略标未知 |
 | 第三阶段 | `feedback-sync` 和 `feedback-update` 在本地按稳定 review/comment ID 维护反馈、理由、修复 SHA 和状态历史 | 只接受完整当前 PR 报告，手动决定可审计，修复不自动视为维护者确认 |
-| GitHub Actions 只读接入 | `.github/workflows/yeying-github-pr-status.yml` 在 PR 事件中采集状态并保存 Artifact | 使用可信默认分支代码，不检出或执行 PR head，权限保持只读 |
+| GitHub Actions 接入 | `.github/workflows/yeying-github-pr-status.yml` 在 PR 事件或手动指定 PR 时采集状态并保存 Artifact；`check.yml` 执行 Python 单元测试 | 使用可信默认分支代码，不检出或执行 PR head，PR 状态权限只读 |
 | 后续评估 | 按需支持用户授权的评论或 review 写操作 | 明确授权、幂等策略、最小权限及审计记录 |
 
 本轮实现包括只读预检、PR 状态读取、本地反馈跟踪和 GitHub Actions 只读 Workflow。发布命令按用户授权完成了提交发布和 PR 元数据更新，审查脚本与 Workflow 本身不执行 GitHub 写操作。
@@ -190,7 +190,7 @@ PR 的评论、review 和 CI 状态绑定其来源 URL、获取时间及所针�
 8. 评论线程按原链接和针对的提交关联。仅有新提交不会自动把反馈标记为已处理。Tracker 同步拒绝比已有快照更早的报告，保留人工决定、记录变化历史，并根据 GitHub 线程的实际状态反映解决或重新打开。
 9. 只读运行不会修改 GitHub 状态。任何回复、提交 review、关闭线程、推送或合并操作都必须有独立授权。
 10. 文档给出开源参考的固定版本、可采用部分、授权信息和不适用的依赖，并明确相关能力的实施状态。
-11. GitHub Actions 只读 Workflow 从 base 默认分支执行可信 Skill 代码，配置 PR head 与 base 路由，保存状态 Artifact，并且不检出或执行 PR head、不执行 GitHub 写操作。
+11. GitHub Actions 只读 Workflow 从 base 默认分支执行可信 Skill 代码，配置 PR head 与 base 路由，自动响应 PR 事件并支持手动指定 PR，保存状态 Artifact，不检出或执行 PR head、不执行 GitHub 写操作。通用检查 Workflow 会运行 Skill 单元测试。
 
 ## 验证计划
 

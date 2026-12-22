@@ -75,6 +75,10 @@ The Workflow creates a temporary configuration from the GitHub Actions `github.t
 
 After this file is merged into the community repository's default branch, opening, updating, reopening, or marking a PR ready for review triggers the Workflow. For a private fork, confirm that the Actions token can read checks and statuses from the fork head repository. Permission failures are reported as incomplete evidence and cannot be treated as success.
 
+After it is merged, use **Actions → YeYing GitHub PR Status → Run workflow** to inspect an existing PR. Enter its PR number and head repository in `owner/name` form, such as `28` and `liuppx/marketplace`. The report still validates the PR route. Artifact names include the Actions run ID.
+
+The repository's general [Check Workflow](../../.github/workflows/check.yml) also runs the `yeying-github` Python unit tests, so later PR checks validate both the Marketplace build and the GitHub Skill scripts.
+
 After a PR exists, inspect it using the configured pull-request credential:
 
 ```bash

@@ -133,6 +133,8 @@ The Workflow grants only `contents`, `pull-requests`, `issues`, `checks`, and `s
 
 Keep the workflow file on the trusted base branch before enabling it for fork PRs. If a private fork requires a PAT or App token, store it as an Actions secret and keep the same trusted-code and no-PR-checkout boundary. A token must be able to read both the upstream repository and the PR head repository's checks and commit statuses.
 
+The status workflow can also be started manually from the Actions tab. Supply the PR number and head repository in `owner/name` form. The general Check Workflow runs `python3 -m unittest discover -s skills/yeying-github/tests -v` on pull requests and pushes to `main`.
+
 ### Publish
 
 1. Verify that all changes intended for delivery are committed. Never include unrelated working-tree changes. API mode may use `--allow-dirty` only after those changes are understood; Git mode remains clean-worktree only because repository scripts may rebase.

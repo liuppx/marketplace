@@ -75,6 +75,10 @@ Workflow 使用 GitHub Actions 内置的 `github.token` 生成临时配置，并
 
 将该文件合并到社区仓库默认分支后，后续 PR 的打开、更新、重新打开和退出 Draft 状态都会触发它。私有 Fork 需要确认 Actions Token 能读取 Fork head 的 checks 和 statuses。权限不足时报告会标记为不完整，不能记为成功。
 
+合并后可以从 GitHub 仓库的 **Actions → YeYing GitHub PR Status → Run workflow** 手动检查已有 PR。填写 PR 编号和 head 仓库 `owner/name`，例如 PR `28` 与 `liuppx/marketplace`。报告仍会经过 PR 路由校验，Artifact 名称包含本次 Actions run ID。
+
+仓库的通用 [Check Workflow](../../.github/workflows/check.yml) 也会运行 `yeying-github` Python 单元测试。因此后续 PR 的 CI 会同时验证 Marketplace 构建和 GitHub Skill 脚本。
+
 PR 创建后运行：
 
 ```bash
