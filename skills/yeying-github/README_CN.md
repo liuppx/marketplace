@@ -69,15 +69,15 @@ python3 /path/to/yeying-github/scripts/github_review.py preflight \
 
 ### 在 GitHub Actions 中采集 PR 状态
 
-当前仓库提供一个只读 Workflow 示例 [`.github/workflows/yeying-github-pr-status.yml`](../../.github/workflows/yeying-github-pr-status.yml)。PR 的通用 `Check` Workflow 完成后，`workflow_run` 会从社区仓库默认分支启动状态采集。也可以通过 `workflow_dispatch` 手动运行。自动路径从已完成的 Check run 获取 Fork 仓库，并自动查找当前 `origin/main` 到 `upstream/main` 的 PR。手动路径填写 PR 编号和 `owner/name` 格式的 head 仓库。Workflow 读取 PR head 对应的 review、评论、线程、check runs 和 commit statuses，不会检出或执行 PR 提交中的代码，也不会回复评论、提交 review 或修改 PR。
+当前仓库提供一个只读 Workflow 示例 [`.github/workflows/yeying-github-pr-status.yml`](../../.github/workflows/yeying-github-pr-status.yml)。PR 专用的 `PR Check` Workflow 完成后，`workflow_run` 会从社区仓库默认分支启动状态采集。也可以通过 `workflow_dispatch` 手动运行。自动路径从已完成的 PR Check 获取 Fork 仓库，并自动查找当前 `origin/main` 到 `upstream/main` 的 PR。手动路径填写 PR 编号和 `owner/name` 格式的 head 仓库。Workflow 读取 PR head 对应的 review、评论、线程、check runs 和 commit statuses，不会检出或执行 PR 提交中的代码，也不会回复评论、提交 review 或修改 PR。
 
 Workflow 使用 GitHub Actions 内置的 `github.token` 生成临时配置，并授予 `contents`、`pull-requests`、`issues`、`checks` 和 `statuses` 的只读权限。结果保存为 14 天的 JSON Artifact。该 Artifact 是一次采集快照，跨运行的反馈历史仍应由本地 `feedback-sync` tracker 维护。
 
-将该文件合并到社区仓库默认分支后，后续 PR 的 `Check` 运行完成时会触发状态采集，因此 Marketplace 检查和 Skill 单元测试会先完成。私有 Fork 需要确认 Actions Token 能读取 Fork head 的 checks 和 statuses。权限不足时报告会标记为不完整，不能记为成功。
+将该文件合并到社区仓库默认分支后，后续 PR 的 `PR Check` 运行完成时会触发状态采集，因此 Marketplace 检查和 Skill 单元测试会先完成。单独的 `Main Check` Workflow 会验证 `main` 推送，避免推送事件生成一个被跳过的状态采集检查项。私有 Fork 需要确认 Actions Token 能读取 Fork head 的 checks 和 statuses。权限不足时报告会标记为不完整，不能记为成功。
 
 合并后可以从 GitHub 仓库的 **Actions → YeYing GitHub PR Status → Run workflow** 手动检查已有 PR。填写 PR 编号和 head 仓库 `owner/name`，例如 PR `28` 与 `liuppx/marketplace`。报告仍会经过 PR 路由校验，Artifact 名称包含本次 Actions run ID。
 
-仓库的通用 [Check Workflow](../../.github/workflows/check.yml) 也会运行 `yeying-github` Python 单元测试。因此后续 PR 的 CI 会同时验证 Marketplace 构建和 GitHub Skill 脚本。
+仓库的 [PR Check Workflow](../../.github/workflows/check.yml) 和 [Main Check Workflow](../../.github/workflows/main-check.yml) 都会运行 `yeying-github` Python 单元测试和 Marketplace 构建。
 
 PR 创建后运行：
 

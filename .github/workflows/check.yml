@@ -1,10 +1,7 @@
-name: Check
+name: PR Check
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read

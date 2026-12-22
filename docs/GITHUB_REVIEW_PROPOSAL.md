@@ -10,7 +10,7 @@
 
 ## 实施状态
 
-当前实现提供 `github_review.py preflight` 收集 SHA 绑定的本地证据，交由 Agent 对完整差异进行审查。`github_review.py pr-status` 读取并汇总 PR reviews、评论、review threads、check runs 和 commit statuses。只读 GitHub Actions Workflow 在通用 Check 完成后通过 `workflow_run` 执行可信脚本，也支持手动指定 PR，并把状态报告保存为 Artifact。通用 Check Workflow 同时运行 Marketplace 检查及 yeying-github Python 单元测试。`feedback-sync` 与 `feedback-update` 在本地维护逐项处置状态、理由、修复 SHA 和历史。评论自动回复、修复提交和 GitHub 线程写入仍未实现。
+当前实现提供 `github_review.py preflight` 收集 SHA 绑定的本地证据，交由 Agent 对完整差异进行审查。`github_review.py pr-status` 读取并汇总 PR reviews、评论、review threads、check runs 和 commit statuses。只读 GitHub Actions Workflow 在 PR Check 完成后通过 `workflow_run` 执行可信脚本，也支持手动指定 PR，并把状态报告保存为 Artifact。PR Check 与 Main Check 分别运行 Marketplace 检查和 yeying-github Python 单元测试。`feedback-sync` 与 `feedback-update` 在本地维护逐项处置状态、理由、修复 SHA 和历史。评论自动回复、修复提交和 GitHub 线程写入仍未实现。
 
 ## 范围
 
@@ -173,7 +173,7 @@ PR 的评论、review 和 CI 状态绑定其来源 URL、获取时间及所针�
 | 第一阶段 | `github_review.py preflight` 采集本地只读发布前证据，Agent 检查完整差异 | 单元测试覆盖范围计算、证据失效和不完整结果。代码审查状态需由 Agent 单独形成 |
 | 第二阶段 | `github_review.py pr-status` 读取 PR reviews、评论线程、检查和合并状态 | 分页、权限失败、Draft、外部检查和过期状态测试通过。不可见的必需检查策略标未知 |
 | 第三阶段 | `feedback-sync` 和 `feedback-update` 在本地按稳定 review/comment ID 维护反馈、理由、修复 SHA 和状态历史 | 只接受完整当前 PR 报告，手动决定可审计，修复不自动视为维护者确认 |
-| GitHub Actions 接入 | `.github/workflows/check.yml` 执行 Marketplace 检查和 Python 单元测试；Check 完成后 `.github/workflows/yeying-github-pr-status.yml` 自动采集 PR 状态并保存 Artifact，也支持手动指定 PR | 使用可信默认分支代码，不检出或执行 PR head，PR 状态权限只读 |
+| GitHub Actions 接入 | `.github/workflows/check.yml` 验证 PR，`.github/workflows/main-check.yml` 验证 `main` 推送；PR Check 完成后 `.github/workflows/yeying-github-pr-status.yml` 自动采集 PR 状态并保存 Artifact，也支持手动指定 PR | 使用可信默认分支代码，不检出或执行 PR head，PR 状态权限只读 |
 | 后续评估 | 按需支持用户授权的评论或 review 写操作 | 明确授权、幂等策略、最小权限及审计记录 |
 
 本轮实现包括只读预检、PR 状态读取、本地反馈跟踪和 GitHub Actions 只读 Workflow。发布命令按用户授权完成了提交发布和 PR 元数据更新，审查脚本与 Workflow 本身不执行 GitHub 写操作。
@@ -190,7 +190,7 @@ PR 的评论、review 和 CI 状态绑定其来源 URL、获取时间及所针�
 8. 评论线程按原链接和针对的提交关联。仅有新提交不会自动把反馈标记为已处理。Tracker 同步拒绝比已有快照更早的报告，保留人工决定、记录变化历史，并根据 GitHub 线程的实际状态反映解决或重新打开。
 9. 只读运行不会修改 GitHub 状态。任何回复、提交 review、关闭线程、推送或合并操作都必须有独立授权。
 10. 文档给出开源参考的固定版本、可采用部分、授权信息和不适用的依赖，并明确相关能力的实施状态。
-11. GitHub Actions 只读 Workflow 在通用 Check 完成后从 base 默认分支执行可信 Skill 代码，配置 PR head 与 base 路由，也支持手动指定 PR。它保存状态 Artifact，不检出或执行 PR head，也不执行 GitHub 写操作。通用检查 Workflow 会运行 Skill 单元测试。
+11. GitHub Actions 只读 Workflow 在 PR Check 完成后从 base 默认分支执行可信 Skill 代码，配置 PR head 与 base 路由，也支持手动指定 PR。它保存状态 Artifact，不检出或执行 PR head，也不执行 GitHub 写操作。Main Check 单独验证 `main` 推送，避免产生跳过的状态采集检查。
 
 ## 验证计划
 
@@ -213,11 +213,11 @@ PR 的评论、review 和 CI 状态绑定其来源 URL、获取时间及所针�
 | Agent Skill validator | 技能格式校验通过 |
 | `npm run check` | Marketplace 技能及工具发布清单构建通过 |
 | GitHub Actions Workflow YAML | 使用 PyYAML 检查触发器、只读权限、可信 checkout、PR 状态命令和 Artifact 步骤 |
-| `actionlint` | `.github/workflows/check.yml` 和状态采集 Workflow 检查通过 |
+| `actionlint` | PR Check、Main Check 和状态采集 Workflow 检查通过 |
 | `git diff --check` 与新文件检查 | 补丁格式检查通过 |
 | 临时 Git 仓库集成验证 | 上游与 Fork 分叉时只采集共同祖先到 head 的差异，Git 引用与工作区保持不变 |
 | 真实仓库预检 | 提交前的脏工作区预检按预期阻断，提交后的 preflight 为 `evidence_ready` 且 `evidence_status=current` |
 | 真实 GitHub 只读联调 | PR #28 发布后读取成功，head 为 `0c2142e27637e0ced9c14ba3ef055eeca82f76ff`，社区及 Fork 两端检查均可见，快照为 `current` |
 | 本地 tracker | CLI 与单元测试验证逐项更新、历史保留、线程重开、旧报告拒绝及 `0600` 文件权限 |
 
-第一轮实现已合并到 [Marketplace PR #28](https://github.com/yeying-community/marketplace/pull/28)。API 发布将本地提交 `0d93020` 重建为远端提交 `0c2142e27637e0ced9c14ba3ef055eeca82f76ff`，并完成文件树校验。之后 PR #29 验证了 Check Workflow 和两端同名检查汇总。状态采集 Workflow 调整为等待 Check 完成后运行，需在本次改动进入默认分支后验证自动触发和 Artifact。规则集、完整必需检查策略、临时合并提交检查、GitHub 评论写入和自动修复仍不在范围内。
+第一轮实现已合并到 [Marketplace PR #28](https://github.com/yeying-community/marketplace/pull/28)。API 发布将本地提交 `0d93020` 重建为远端提交 `0c2142e27637e0ced9c14ba3ef055eeca82f76ff`，并完成文件树校验。PR #29 曾验证原 Check Workflow 和两端同名检查汇总。真实运行显示该触发方式会在 Fork 推送时产生跳过的状态采集检查，因此拆分为只响应 PR 的 PR Check 和只响应 `main` 推送的 Main Check。新版自动采集、Artifact 和 PR 状态汇总需在改动进入社区默认分支后进行最终验证。规则集、完整必需检查策略、临时合并提交检查、GitHub 评论写入和自动修复仍不在范围内。

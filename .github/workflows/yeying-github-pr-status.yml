@@ -3,7 +3,7 @@ name: YeYing GitHub PR Status
 on:
   workflow_run:
     workflows:
-      - Check
+      - PR Check
     types:
       - completed
     branches:
