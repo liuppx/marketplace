@@ -147,8 +147,14 @@ def run_agent(config, workspace, private, repositories, phase, prompt, timeout, 
         prepare_agent_home(config, home)
         output = workspace / "output" / (phase + ".json")
         output.parent.mkdir(mode=0o700, exist_ok=True)
+        # The controller already places Codex inside the outer bubblewrap
+        # filesystem and capability boundary. Asking Codex to create a second
+        # Linux user namespace here fails on hosts that disallow nested uid
+        # mappings, producing a misleading `setting up uid map` blocker. Keep
+        # the outer boundary authoritative and disable only the inner Codex
+        # sandbox.
         argv = [config["command"], "exec", "--ephemeral", "--ignore-rules", "--skip-git-repo-check",
-                "--json", "--sandbox", "workspace-write" if phase == "repair" else "read-only",
+                "--json", "--sandbox", "danger-full-access",
                 "--output-schema", "/skill/references/maintenance-result.schema.json",
                 "--output-last-message", "/workspace/output/" + output.name, "-"]
         # The CLI writes its own final-response file, so only output/ is writable in analysis mode.
