@@ -35,6 +35,21 @@ python3 scripts/maintenance.py --config ~/.config/yeying/tester/maintenance.json
 
 These commands do not create a periodic task. A production deployment must record separately whether a scheduler has actually been configured and enabled.
 
+### External daily scheduler
+
+For a root-managed Linux deployment, a cron file can invoke one bounded maintenance cycle daily. Use the host's intended timezone explicitly, a separate nonblocking scheduler lock, and a private log under `state_dir`. This example matches the GPU test host layout. Adjust the installed skill path and configuration path on other hosts.
+
+```cron
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CRON_TZ=Asia/Shanghai
+0 5 * * * root flock -n /run/lock/yeying-tester-maintenance-cron.lock /usr/bin/python3 /root/.codex/skills/yeying-tester/scripts/maintenance.py --config /root/.config/yeying/tester/maintenance.json run >> /data/test-results-private/maintenance/scheduler.log 2>&1
+```
+
+Install the cron file with owner `root:root` and mode `0644`. Create the log directory with mode `0700` and the log file with mode `0600`. The maintenance configuration remains mode `0600`. After installation, check `systemctl is-active cron`, inspect the cron file, run `doctor`, run one explicit maintenance cycle, and inspect `status` plus the private scheduler log. The outer `flock` prevents overlapping scheduled invocations. The controller has its own state lock as well. Tester batch activity is checked independently.
+
+Setting `mode=repair` and `delivery.enabled=true` enables the controller to attempt a repair and PR delivery. Each affected project must also have a trusted E2E check that produces fresh passing evidence. `doctor` reports projects without E2E checks. The controller will refuse PR delivery when required verification is missing or fails. Do not label a unit test, stale report, or environment smoke check as E2E evidence. Model entitlement and Tester-token availability are also runtime prerequisites.
+
 ### Configuration ownership
 
 | Key | Meaning and default |
