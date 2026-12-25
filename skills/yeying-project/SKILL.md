@@ -1,6 +1,6 @@
 ---
 name: yeying-project
-description: Manage YeYing Project development tasks and connect local Codex, Claude, or other Agent sessions to Project execution records through signed APIs. Read task context, request and claim runs, report progress, associate execution archives and GitHub PR results, and manage the Project file cabinet. Use when a YeYing product task needs traceable collaboration; hidden prompts or hidden reasoning are never claimed as captured.
+description: Manage YeYing Project development tasks and connect local Codex, Claude, or other Agent sessions to Project execution records through signed APIs. Read task context, manage cumulative execution budgets, request and claim runs, report progress and bounded usage or stop observations, associate execution archives and GitHub PR results, and manage the Project file cabinet. Use when a YeYing product task needs traceable collaboration; hidden prompts or hidden reasoning are never claimed as captured.
 ---
 
 # Community Project Collaboration
@@ -47,7 +47,7 @@ Use a custom file with:
 python3 scripts/project_api.py --config /path/to/project.toml projects
 ```
 
-The optional `[agent]` profile is a separate Project token created with the `Agent 执行` permission. It can read task context, claim a run that Project has already created, and report run status. It cannot edit tasks, create runs, change workflow state, publish comments, or access the file cabinet. Keep its key pair separate from `[project]`. `YEYING_PROJECT_AGENT_AK` and `YEYING_PROJECT_AGENT_SK` override the `[agent]` fields. The config file must remain mode `0600` or stricter if either profile contains a secret.
+The optional `[agent]` profile is a separate Project token created with the `Agent 执行` permission. It can read task context, claim an existing run, report status, and submit bounded usage or stop observations using a separate observation credential. It cannot edit tasks, create runs, change workflow state, publish comments, or access the file cabinet. Keep its key pair separate from `[project]`. `YEYING_PROJECT_AGENT_AK` and `YEYING_PROJECT_AGENT_SK` override the `[agent]` fields. The config file must remain mode `0600` or stricter if either profile contains a secret.
 
 Create the default file at `~/.yeying/skills/project/config.toml`, or point `YEYING_PROJECT_CONFIG` to another local TOML file. Environment variables `YEYING_PROJECT_URL`, `YEYING_PROJECT_AK`, and `YEYING_PROJECT_SK` take precedence over the corresponding TOML fields. For AK/SK task creation, Project resolves the credential owner from the authenticated token and uses that user as the default task owner when `owner` is omitted; do not duplicate that identity in local configuration. Keep this file outside Git and restrict its permissions, for example `chmod 600 ~/.yeying/skills/project/config.toml`.
 
@@ -170,11 +170,19 @@ All successful commands print JSON to stdout. Failures print a concise error to 
 
 For automation-managed tasks, follow [references/execution-api.md](references/execution-api.md). The server task revision and approval gates are authoritative. Keep `project_lifecycle.py` for legacy task compatibility, local recovery and archive metadata. Do not use its local `advance` result as Project task status.
 
+### 执行预算与停止反馈
+
+自动化任务的时间、次数、Token 和微美元预算累计全部历史运行，暂停、修订和重开不清零。默认不设置额度，未知用量保留未知。`execution-plan --task-id --revision --proposal-file` 可首次设限或收紧，扩大或移除已有额度须由网页登录的实际用户确认。调整会取消旧运行并更新任务修订，之后重新读取再请求。
+
+预算运行领取时使用 `--supervised`，并仅为宿主能实际提供的指标声明 `--usage-metric total_tokens` 或 `--usage-metric cost_microusd`。对应预算需要绑定本次运行的私有累计用量文件。文件缺失、过期、格式错误或累计值下降时停止，不能补造零。`final=true` 仅用于最终结算，不能作为运行心跳或启动依据。客户端费用固定标为未经账单核验，服务端授权时间也不代表实际计算时间。
+
+领取同时保存独立 `observation_secret`。普通密钥因暂停、修订或过期失效后，原令牌仍可在截止后七天内提交有限用量及停止回执，不能恢复任务或审批权限。令牌撤销、过期或成员操作权限失效仍拒绝。先停止自己创建的进程，再保存并上传回执。上传失败保留原状态，用 `execution-observe --retry` 重试同序号同内容。确认退出后可补交一次最终累计用量，停止声明固定。精确字段、文件格式、兼容与恢复见[执行接口](references/execution-api.md)。
+
 ### 本机执行监督器
 
-`scripts/project_execution_supervisor.py` 为每个本机前台命令创建独立进程 session，并以锁文件防止同一运行重复启动。它使用 Agent 令牌轮询 Project，发现任务暂停、任务修订变化、运行离开 `running` 或控制面连续不可用达到 `--control-timeout`（默认 30 秒）时停止整个 session。停止先发 `SIGTERM`，超过 `--stop-grace`（默认 5 秒）再发 `SIGKILL`，同时回收直接子进程并更新运行状态。
+`scripts/project_execution_supervisor.py` 为每个本机前台命令创建独立进程 session，并以锁文件防止同一运行重复启动。它使用 Agent 令牌轮询 Project，发现任务暂停、任务修订变化、运行离开 `running`、到达单调截止、用量耗尽或失效，或者控制面连续不可用达到 `--control-timeout`（默认 30 秒）时停止整个 session。停止先发 `SIGTERM`，超过 `--stop-grace`（默认 5 秒）再发 `SIGKILL`，同时回收直接子进程并保存状态及上传有限停止回执。网络请求使用独立线程，无法阻塞本地停止检查。
 
-监督器重启时会根据保存的 PID、PGID、session、启动时间和进程命令摘要校验旧进程，校验通过后清理旧 session，并以 `recovered_stopped` 结束本次调用，不会自动重跑命令。校验失败会拒绝发信号。此机制只覆盖命令创建且仍属于该 session 的进程，脱离 session 的后台子进程或外部服务需要各自的清理机制。监督器不是 Codex、Claude 等宿主的原生中断实现。
+监督器重启时会根据保存的 PID、PGID、session、启动时间和进程命令摘要校验旧进程，校验通过后清理旧 session，并以 `recovered_stopped` 结束本次调用，不会自动重跑命令。校验失败会拒绝发信号。此机制只覆盖命令创建且仍属于该 session 的进程，脱离 session 的后台子进程或外部服务需要各自的清理机制。通用监督器将宿主原生中断能力标为 `unavailable`，不宣称已通过 Codex、Claude 原生接口确认停止。
 
 Task comments, lifecycle record publication, and execution archive publication automatically call Project's task-dialog endpoint. If the task has no `dialog_id`, Project creates the chat and returns its reusable ID. The caller still needs project membership and task visibility.
 
