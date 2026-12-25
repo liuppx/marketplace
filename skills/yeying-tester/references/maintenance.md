@@ -43,7 +43,7 @@ For a root-managed Linux deployment, a cron file can invoke one bounded maintena
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CRON_TZ=Asia/Shanghai
-0 5 * * * root flock -n /run/lock/yeying-tester-maintenance-cron.lock /usr/bin/python3 /root/.codex/skills/yeying-tester/scripts/maintenance.py --config /root/.config/yeying/tester/maintenance.json run >> /data/test-results-private/maintenance/scheduler.log 2>&1
+0 3 * * * root flock -n /run/lock/yeying-tester-maintenance-cron.lock /usr/bin/python3 /root/.codex/skills/yeying-tester/scripts/maintenance.py --config /root/.config/yeying/tester/maintenance.json run >> /data/test-results-private/maintenance/scheduler.log 2>&1
 ```
 
 Install the cron file with owner `root:root` and mode `0644`. Create the log directory with mode `0700` and the log file with mode `0600`. The maintenance configuration remains mode `0600`. After installation, check `systemctl is-active cron`, inspect the cron file, run `doctor`, run one explicit maintenance cycle, and inspect `status` plus the private scheduler log. The outer `flock` prevents overlapping scheduled invocations. The controller has its own state lock as well. Tester batch activity is checked independently.
