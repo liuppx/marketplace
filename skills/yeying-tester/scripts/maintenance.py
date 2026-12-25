@@ -271,8 +271,19 @@ def fetch_github_main(repo, remote, url):
     return alternate
 
 
+def classify_pending_fork_commits(messages):
+    commits = [item.strip() for item in messages.split("\x00") if item.strip()]
+    return bool(commits), any("[tester-maintenance:" not in item for item in commits)
+
+
+def pending_fork_repositories(commits, changes):
+    return sorted(name for name in changes if commits.get(name, {}).get("fork_has_unrelated", False))
+
+
 def prepare_repositories(config, task, workspace):
-    targets = config["projects"][task["project"]]["repositories"]
+    project_config = config["projects"][task["project"]]
+    targets = project_config["repositories"]
+    writable = set(project_config.get("writable_repositories", []))
     locations = workspace / "repositories"
     locations.mkdir(parents=True, mode=0o700)
     commits = {}
@@ -289,7 +300,9 @@ def prepare_repositories(config, task, workspace):
         fetched_url = fetch_github_main(destination, "upstream", upstream)
         baseline = git(destination, "rev-parse", "FETCH_HEAD")
         pending = ""
-        if config["mode"] == "repair":
+        fork_head = None
+        fork_has_unrelated = False
+        if config["mode"] == "repair" and name in writable:
             origin = (f"https://github.com/{config['fork_owner']}/{repository}.git" if fetched_url.startswith("https://")
                       else f"git@github.com:{config['fork_owner']}/{repository}.git")
             if github_identity(origin) == (owner, repository):
@@ -297,11 +310,9 @@ def prepare_repositories(config, task, workspace):
             git(destination, "remote", "set-url", "origin", origin)
             fetch_github_main(destination, "origin", origin)
             fork = git(destination, "rev-parse", "FETCH_HEAD")
-            # Do not combine autonomous edits with unrelated unmerged contributor work.
             pending = git(destination, "log", "--format=%B%x00", f"{baseline}..{fork}")
-            if pending and any("[tester-maintenance:" not in item for item in pending.split("\x00") if item.strip()):
-                raise ValueError("The personal fork has unrelated unmerged work. Source checkouts remain untouched.")
-            if pending:
+            has_pending, fork_has_unrelated = classify_pending_fork_commits(pending)
+            if has_pending and not fork_has_unrelated:
                 git(destination, "checkout", "-B", "main", fork)
                 ancestor = subprocess.run(["git", "-C", str(destination), "merge-base", "--is-ancestor", baseline, fork],
                                           capture_output=True, timeout=10).returncode == 0
@@ -316,10 +327,12 @@ def prepare_repositories(config, task, workspace):
                     baseline = fork
             elif git(destination, "rev-parse", baseline + "^{tree}") == git(destination, "rev-parse", fork + "^{tree}"):
                 baseline = fork  # Avoid copying a merge commit solely to synchronize history.
+            fork_head = fork
         git(destination, "checkout", "-B", "main", baseline)
         commits[name] = {"head": baseline, "tree": git(destination, "rev-parse", "HEAD^{tree}"),
                          "community_head": git(destination, "rev-parse", "upstream/main"),
-                         "pending_maintenance": bool(pending),
+                         "pending_maintenance": bool(pending) and not fork_has_unrelated,
+                         "fork_head": fork_head, "fork_has_unrelated": fork_has_unrelated,
                          "upstream": f"{owner}/{repository}",
                          "fetch_transport": "https" if fetched_url.startswith("https://") else "ssh"}
     return commits
@@ -645,6 +658,11 @@ def process_task(config, task, run, remaining):
     changes = inspect_changes(config, workspace, commits, secrets)
     if set(changes) - set(config["projects"][task["project"]]["writable_repositories"]):
         raise ValueError("The proposed patch changes a read-only dependency repository.")
+    if config["delivery"].get("enabled"):
+        blocked_repositories = pending_fork_repositories(commits, changes)
+        if blocked_repositories:
+            raise ValueError("Automatic PR delivery is blocked for changed repositories with unrelated work on the personal fork: "
+                             + ", ".join(blocked_repositories) + ". Other project maintenance can continue.")
     private_json(private / "repair.json", {"result": result, "process": receipt, "changes": changes})
     if not changes:
         return {**outcome, "status": "no_change", "result": result}

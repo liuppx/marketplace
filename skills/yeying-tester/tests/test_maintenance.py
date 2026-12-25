@@ -183,6 +183,22 @@ class FilesystemTests(TemporaryTests):
 
 
 class ResultTests(TemporaryTests):
+    def test_unrelated_fork_work_blocks_only_a_publication_that_changes_that_repository(self):
+        commits = {
+            "chat": {"fork_has_unrelated": False},
+            "tester": {"fork_has_unrelated": True},
+            "router": {"fork_has_unrelated": False},
+        }
+        self.assertEqual(maintenance.pending_fork_repositories(commits, {"chat": ["src/app.ts"]}), [])
+        self.assertEqual(maintenance.pending_fork_repositories(commits, {"tester": ["products/chat/tests/app.spec.ts"]}), ["tester"])
+        self.assertEqual(maintenance.pending_fork_repositories(commits, {"chat": ["src/app.ts"], "tester": ["products/chat/tests/app.spec.ts"]}), ["tester"])
+
+    def test_pending_fork_history_distinguishes_maintenance_commits_from_user_work(self):
+        self.assertEqual(maintenance.classify_pending_fork_commits(""), (False, False))
+        self.assertEqual(maintenance.classify_pending_fork_commits("test: fix case\n\n[tester-maintenance:abc]\x00"), (True, False))
+        pending = "test: fix case\n\n[tester-maintenance:abc]\x00docs: update project\n"
+        self.assertEqual(maintenance.classify_pending_fork_commits(pending), (True, True))
+
     def test_result_contract_is_validated_independently_of_the_model(self):
         self.assertEqual(validate_result(result())["classification"], "test")
         for value in ([], {"status": "changed"}, result(status="invented"), result(evidence="not-an-array"), result(status="changed", evidence=[])):
@@ -462,6 +478,58 @@ class ProcessTests(TemporaryTests):
 
 
 class RepositoryPreparationTests(TemporaryTests):
+    def test_unrelated_pending_fork_does_not_block_read_only_or_unmodified_repository_preparation(self):
+        sources = {name: self.root / "sources" / name for name in ("chat", "tester")}
+        urls = {name: f"https://github.com/yeying-community/{name}.git" for name in sources}
+        upstream_heads = {name: ("a" if name == "chat" else "c") * 40 for name in sources}
+        fork_head = "b" * 40
+        config = {
+            "mode": "repair",
+            "fork_owner": "liuppx",
+            "delivery": {},
+            "projects": {"chat": {"repositories": ["chat", "tester"], "writable_repositories": ["chat", "tester"]}},
+            "source_repositories": {name: str(path) for name, path in sources.items()},
+        }
+        calls = []
+        fetched = {}
+        fetch_calls = []
+
+        def fetch(repo, remote, remote_url):
+            fetched[repo] = remote
+            fetch_calls.append((repo.name, remote))
+            return remote_url
+
+        def command(repo, *arguments, **kwargs):
+            calls.append((repo, *arguments))
+            name = repo.name
+            if arguments == ("remote",):
+                return "origin\nupstream"
+            if arguments == ("remote", "get-url", "upstream"):
+                return urls[name]
+            if arguments == ("rev-parse", "FETCH_HEAD"):
+                return fork_head if fetched.get(repo) == "origin" else upstream_heads[name]
+            if name == "tester" and arguments == ("log", "--format=%B%x00", f"{upstream_heads['tester']}..{fork_head}"):
+                return "test(project): correlate audit failures\n\n[unrelated-user-work]\x00"
+            if arguments == ("rev-parse", f"{upstream_heads[name]}^{{tree}}"):
+                return ("d" if name == "tester" else "e") * 40
+            if arguments == ("rev-parse", f"{fork_head}^{{tree}}"):
+                return "f" * 40
+            if arguments == ("rev-parse", "HEAD^{tree}"):
+                return ("d" if name == "tester" else "e") * 40
+            if arguments == ("rev-parse", "upstream/main"):
+                return upstream_heads[name]
+            return ""
+
+        with patch("maintenance.git", side_effect=command), patch("maintenance.fetch_github_main", side_effect=fetch):
+            receipt = maintenance.prepare_repositories(config, {"project": "chat", "fingerprint": "task"}, self.root / "workspace")
+
+        self.assertEqual(receipt["tester"]["head"], upstream_heads["tester"])
+        self.assertTrue(receipt["tester"]["fork_has_unrelated"])
+        self.assertFalse(receipt["tester"]["pending_maintenance"])
+        self.assertEqual(receipt["chat"]["head"], upstream_heads["chat"])
+        self.assertFalse(receipt["chat"]["fork_has_unrelated"])
+        self.assertEqual(fetch_calls, [("chat", "upstream"), ("chat", "origin"), ("tester", "upstream"), ("tester", "origin")])
+
     def test_successful_ssh_transport_is_preserved(self):
         url = "git@github.com:yeying-community/node.git"
         with patch("maintenance.git", return_value="") as command:

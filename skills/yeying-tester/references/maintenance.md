@@ -106,7 +106,7 @@ The controller checks that E2E output is fresh, remains beneath the invocation's
 
 Repository editing cannot change Git metadata, deploy files, scheduler definitions, credentials or runtime configuration. Publication additionally rejects newly added skips, exclusive tests, expected failures, mock fulfillments, fixed sleeps, test-file deletion, binary files, symlinks and credential-shaped additions. These checks catch common mistakes. They do not prove that an assertion has not been semantically weakened. Maintainer review remains required.
 
-The delivery controller preserves the contributor-main workflow. It refuses unrelated unmerged fork work, creates no feature branch, never force-pushes, never merges and never changes branch protection. API delivery may recreate commit SHAs, so the receipt records the verified remote commit. Partial delivery across repositories remains visible in private delivery logs and must be reconciled before another attempt.
+The delivery controller preserves the contributor-main workflow. It inspects pending fork history for repositories that the selected project is allowed to change. Unrelated unmerged work blocks publication only when the proposed patch touches that same repository, so an open Tester pull request does not stop independent product maintenance. It creates no feature branch, never force-pushes, never merges and never changes branch protection. API delivery may recreate commit SHAs, so the receipt records the verified remote commit. Partial delivery across repositories remains visible in private delivery logs and must be reconciled before another attempt.
 
 ## Evidence, concurrency and recovery
 
