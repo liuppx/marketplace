@@ -410,7 +410,11 @@ class PatchTests(TemporaryTests):
 
         def check(config, project, workspace, *args):
             self.assertFalse((wrapper.parent / "dry").exists())
-            private_json(workspace / "output/node.json", {"status": "passed", "cases": [executed_case()]})
+            path = workspace / "output/node.json"
+            private_json(path, {"status": "passed", "cases": [executed_case()]})
+            # A same-tick fixture write on Linux may inherit the previous kernel clock tick.
+            now = time.time_ns()
+            os.utime(path, ns=(now, now))
             return {"exit_code": 0}
 
         with patch("maintenance.prepare_repositories", side_effect=prepare), \
