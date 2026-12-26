@@ -4,7 +4,7 @@ Read `/skill/SKILL.md`, `/skill/references/analysis.md` and `/skill/references/e
 
 ## Investigation
 
-Read the newest batch first. A preflight failure has no successful execution evidence. Identify whether the failure belongs to product behavior, the test assertion or fixture, the environment or dependency, or remains unresolved. Compare the recorded Tester and product commits with the current source. A historical failure may already be fixed on community main. Cite a case ID, run, source file and line, actual result and expected product contract. Explain a plausible competing cause and the observation that distinguishes it. Missing failure messages or inaccessible dependencies belong in limitations.
+Read the newest batch first. For a shared preflight failure, use `preflight_service` to investigate the named service, dependency chain and Tester launcher. Missing attribution means a shared environment blocker, never a failure of the alphabetically first project's cases. Failure exports identify their own run and scope. If they refer to an earlier execution, explicitly separate those results from the newest startup failure. A preflight failure has no successful execution evidence. Identify whether the failure belongs to product behavior, the test assertion or fixture, the environment or dependency, or remains unresolved. Compare the recorded Tester and product commits with the current source. A historical failure may already be fixed on community main. Cite a case ID, run, source file and line, actual result and expected product contract. Explain a plausible competing cause and the observation that distinguishes it. Missing failure messages or inaccessible dependencies belong in limitations.
 
 ## Coverage review
 

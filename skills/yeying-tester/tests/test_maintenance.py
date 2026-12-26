@@ -362,6 +362,23 @@ class PatchTests(TemporaryTests):
     def inspect(self):
         return inspect_changes(self.config, self.workspace, self.commits)
 
+    def test_operator_patch_is_private_and_product_scoped(self):
+        self.config["projects"] = {key: {"writable_repositories": ["tester"]} for key in ("book", "node")}
+        self.spec.write_text(self.spec.read_text() + "// new scenario\n")
+        diff = self.root / "case.patch"
+        diff.write_text(self.git("diff") + "\n")
+        self.git("restore", "--", str(self.spec))
+        diff.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "private"):
+            maintenance.apply_tester_patch(self.config, "node", self.workspace, self.commits, diff)
+        diff.chmod(0o600)
+        with patch.object(maintenance, "configured_secrets", return_value=()):
+            with self.assertRaisesRegex(ValueError, "selected product"):
+                maintenance.apply_tester_patch(self.config, "book", self.workspace, self.commits, diff)
+            self.git("restore", "--staged", "--worktree", "--", str(self.spec))
+            self.assertEqual(maintenance.apply_tester_patch(self.config, "node", self.workspace, self.commits, diff),
+                             {"tester": ["products/node/tests/api.spec.ts"]})
+
     def test_legitimate_source_and_case_documentation_are_detected(self):
         self.spec.write_text(self.spec.read_text() + "// independent read verifies persisted user state\n")
         doc = self.repo / "docs/test-cases/node.md"

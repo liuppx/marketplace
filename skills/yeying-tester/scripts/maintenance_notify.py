@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from maintenance import load_config, private_json, read_private
+from maintenance_evidence import sanitize
 
 
 MAX_REPORT_CHARS = 10000
@@ -68,6 +69,15 @@ def item_lines(item: dict, index: int) -> list[str]:
     status = bounded(item.get("status", result.get("status", "unknown")), 80)
     classification = bounded(result.get("classification", "未分类"), 80)
     lines = [f"**{index}. {project} · {kind}**", f"执行状态：{status}，结论类型：{classification}"]
+    if item.get("batch"):
+        lines.append("测试批次：" + bounded(item["batch"], 60) + " / " + bounded(item.get("stage"), 50))
+    if item.get("service"):
+        lines.append("启动失败的服务：" + bounded(item["service"], 80))
+    if item.get("reason"):
+        lines.append("阻塞原因：" + bounded(item["reason"]))
+    findings = result.get("coverage_findings")
+    if isinstance(findings, list) and findings:
+        lines.append("覆盖检查：" + "。".join(bounded(value, 250) for value in findings[:3]))
     summary = bounded(result.get("summary"), 900)
     if summary:
         lines.append("结论：" + summary)
@@ -84,7 +94,7 @@ def item_lines(item: dict, index: int) -> list[str]:
                 lines.append("验收：" + bounded(check.get("kind"), 50) + " / "
                              + bounded(check.get("project"), 80) + " / "
                              + bounded(check.get("passed", check.get("exit_code", "未通过")), 80))
-    repositories = item.get("repositories", {})
+    repositories = item.get("repositories") or item.get("delivery", {}).get("repositories", {})
     if isinstance(repositories, dict):
         for repository, details in sorted(repositories.items()):
             if isinstance(details, dict):
@@ -127,6 +137,22 @@ def render_report(latest: dict, exit_code: int, config: dict | None = None) -> s
         total = len(projects) if isinstance(projects, dict) else 0
         delivery = config.get("delivery", {}).get("enabled", False)
         lines.append(f"真实 E2E 验收配置：{covered}/{total} 个项目，PR 发布{'已启用' if delivery else '未启用'}")
+    labels = {"open": "待合并", "merged": "已合并", "closed": "已关闭",
+              "head_changed": "分支有新提交，原版本合并情况待核实", "unknown": "状态未确认"}
+    for pr in latest.get("pull_requests", []):
+        lines.append(f"PR {labels.get(pr['status'], '状态未确认')} {pr['pr']} ({pr['head'][:8]})")
+    projects = latest.get("projects") or {}
+    if projects:
+        lines.append("最近实际执行（通过 / 总数，启动失败的批次不计入）")
+        for project, data in sorted(projects.items()):
+            counts = data.get("counts")
+            result = (f"{counts.get('expected', 0)}/{sum(counts.values())} · {data['executed_run']}"
+                      if counts else "暂无执行记录")
+            lines.append(f"{project}  {result}")
+        blocked = {(value.get("run"), value.get("stage")) for value in projects.values()
+                   if (value.get("stage") or "").startswith("preflight")}
+        for batch, stage in sorted(blocked):
+            lines.append(f"启动受阻  {batch} · {stage}")
     items = latest.get("items", [])
     if isinstance(items, list) and items:
         lines.append("")
@@ -154,7 +180,7 @@ def render_report(latest: dict, exit_code: int, config: dict | None = None) -> s
     report = "\n".join(lines)
     if len(report) > MAX_REPORT_CHARS:
         report = report[:MAX_REPORT_CHARS - 80] + "\n…完整细节保留在 GPU 私有维护记录中。"
-    return report
+    return sanitize(report)
 
 
 def send_via_deployer(common_script: Path, feishu_file: Path, scene: str, prefix: str, text: str) -> None:

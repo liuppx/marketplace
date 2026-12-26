@@ -30,6 +30,7 @@ install -d -m 700 ~/.config/yeying/tester ~/.local/state/yeying/tester-maintenan
 install -m 600 assets/maintenance.json.example ~/.config/yeying/tester/maintenance.json
 python3 scripts/maintenance.py --config ~/.config/yeying/tester/maintenance.json doctor
 python3 scripts/maintenance.py --config ~/.config/yeying/tester/maintenance.json run --collect-only
+python3 scripts/maintenance.py --config ~/.config/yeying/tester/maintenance.json verify-project warehouse
 python3 scripts/maintenance.py --config ~/.config/yeying/tester/maintenance.json run --project router
 python3 scripts/maintenance.py --config ~/.config/yeying/tester/maintenance.json status
 ```
@@ -63,6 +64,8 @@ Use `scripts/maintenance-scheduled.sh` as the cron command. A direct invocation 
 | `mode` | `analyze` by default. `repair` permits edits only in isolated repository copies |
 | `tester_config` | Private read-only Tester connection JSON. Explicit configuration overrides ambient `YEYING_TESTER_*` variables |
 | `state_dir` | Private state, evidence, source copies and logs. Required |
+| `private_report_root` | Optional host directory. Only the failed service name from the last 8 KiB of the matching batch test log is used. Raw log lines stay private |
+| `local_source` | Trusted installed Tester, Node installation, community source root, local runtime and private environment file. Requires a shared batch lock |
 | `published_report_root` | Optional local compatibility path to sanitized public report exports when an older Tester returns `404` for `/failures` |
 | `source_repositories` | Product slug to existing source checkout. Dirty files, local branches and remotes are preserved |
 | `projects` | Allowed products, their source repository list, explicit writable subset and trusted verification command definitions |
@@ -108,7 +111,21 @@ Timeouts bound elapsed model time, and private logs are capped. This version doe
 
 ## Verification and PR delivery
 
-Verification checks are trusted operator configuration. Each contains `repository`, an optional `project`, an `argv` array, `kind` equal to `unit` or `e2e`, and an optional `timeout_seconds`. An E2E check also declares a relative `result_file` under the invocation's `output/` directory. The executable must arrange the real local product services and produce the same execution structure as Tester's `shared/reporters/analysis.ts`. Changes to shared Tester files or a dependency repository expand the required E2E set. Publication is refused until every affected product has a fresh check.
+### Local source verification
+
+Copy the `local_source` block in the example and set each project's `repositories` to Tester plus the exact dependencies in the installed `local-test-dependencies.json`. Set its `checks` to `[{"kind":"e2e","runner":"local-source","timeout_seconds":2700}]`. Point `test_lock_file` at the same lock used by full, incremental and manual runs. Run `doctor`, then `verify-project <project>`. The latter creates an isolated community checkout and writes private evidence under `state_dir/verify-<project>-*/`. It does not call Codex or publish. A passing receipt is required for each affected project when a repair runs.
+
+To check a proposed Tester diff before publication, use `verify-project <project> --tester-patch <private-file>`. The file must have mode 0600 and apply cleanly to community main. Only the selected product directory and its matching case guide are allowed. Source inspection runs before and after execution. The receipt and source digests remain in the private verification directory. No commit or push is made by this command.
+
+The installed service manager creates temporary local services, records Git revisions and stops the services on exit. Every dependency revision must match the reviewed community head. The candidate uses a separate browser runtime with read-only dependencies and isolated output. Book and Marketplace build and serve their candidate sites locally. The runner can check product-scoped Tester cases and documentation, Book, Marketplace and the wallet extension. Service implementation or shared harness edits require another isolated build and verification workflow. They remain blocked when only this runner is configured.
+
+The optional boolean `local_source.trusted_node_checks` defaults to false. Enabling it runs ND-API-004 against the disposable Node database and sends actual DingTalk and Feishu notifications for ND-API-035 and ND-API-036. Use dedicated test bots. Only installed Tester code runs these three cases, after comparing the selected specs, helpers and Playwright configuration with the candidate. The sandbox receives neither Docker access nor bot credentials. Both result files have to pass and the combined scenarios must meet the previous baseline. Keep shared provider credentials and wallet signing keys outside the candidate sandbox. Missing fixtures, skips, failed assertions and unresolved causes remain visible in the report.
+
+A shared preflight outage produces a single investigation attributed to the service owner when available. Case-level failures retain the previous execution date. Reports distinguish the most recent attempt from the last actual execution. Tracked pull requests are rechecked against the repository, fork, branch and recorded commit. A different head is reported separately. An unrelated pending fork commit blocks publication after verification, preserving the receipt for review.
+
+### Custom checks
+
+Verification checks are trusted operator configuration. A custom check contains `repository`, an optional `project`, an `argv` array, `kind` equal to `unit` or `e2e`, and an optional `timeout_seconds`. An E2E check also declares a relative `result_file` under the invocation's `output/` directory. The executable must arrange the real local product services and produce the same execution structure as Tester's `shared/reporters/analysis.ts`. Changes to shared Tester files or a dependency repository expand the required E2E set. Publication is refused until every affected product has a fresh check.
 
 The sandbox exposes repositories under `/workspace/repositories/<slug>` and the current skill under `/skill`. It provides no deployment credentials, host home, Docker socket or running-service configuration. Commands therefore need an isolated test environment that is explicitly prepared for this workflow. A generic npm test command cannot create missing PostgreSQL, Redis, SMTP or wallet browser fixtures by itself.
 
