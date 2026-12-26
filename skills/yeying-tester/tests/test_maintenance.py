@@ -51,8 +51,37 @@ class ConfigurationTests(TemporaryTests):
         config = self.load()
         self.assertEqual(config["mode"], "analyze")
         self.assertFalse(config["delivery"].get("enabled", False))
+        self.assertFalse(config["notifications"]["enabled"])
         self.assertEqual(config["state_dir"], str(self.root / "state"))
         self.assertEqual(config["limits"]["failure_projects_per_run"], 1)
+
+    def test_enabled_feishu_notifications_require_a_private_webhook_file(self):
+        self.config["notifications"] = {"enabled": True, "feishu_config": "feishu.env", "deployer_common": "common.sh"}
+        with self.assertRaises(ValueError):
+            self.load()
+        webhook = self.root / "feishu.env"
+        webhook.write_text("TESTER_FEISHU_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/fixture\n")
+        webhook.chmod(0o600)
+        common = self.root / "common.sh"
+        common.write_text("# shared notify entrypoint\n")
+        self.assertEqual(self.load()["notifications"]["feishu_config"], str(webhook))
+        self.assertEqual(self.load()["notifications"]["deployer_common"], str(common))
+
+    def test_enabled_feishu_notifications_reject_insecure_or_symlinked_files(self):
+        webhook = self.root / "feishu.env"
+        webhook.write_text("TESTER_FEISHU_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/fixture\n")
+        webhook.chmod(0o644)
+        common = self.root / "common.sh"
+        common.write_text("# shared notify entrypoint\n")
+        self.config["notifications"] = {"enabled": True, "feishu_config": str(webhook), "deployer_common": str(common)}
+        with self.assertRaises(ValueError):
+            self.load()
+        webhook.chmod(0o600)
+        link = self.root / "feishu-link.env"
+        link.symlink_to(webhook)
+        self.config["notifications"]["feishu_config"] = str(link)
+        with self.assertRaises(ValueError):
+            self.load()
 
     def test_default_configuration_uses_the_yeying_tester_directory(self):
         self.assertEqual(maintenance.DEFAULT_CONFIG, Path.home() / ".config/yeying/tester/maintenance.json")

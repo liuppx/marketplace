@@ -12,6 +12,7 @@ This guide covers the single-invocation maintenance controller in this skill. Th
 | Repair | When `mode=repair`, edit configured repository copies inside Linux bubblewrap, with Git metadata read-only |
 | Verify | Run operator-configured argv commands with bounded time and private logs, then require a fresh passing E2E execution artifact for the affected project |
 | Deliver | When `delivery.enabled=true`, commit on the personal fork's main and invoke `yeying-github` in API dry-run and delivery modes |
+| Report | The scheduled wrapper sends a bounded maintenance summary after each completed, deferred or failed invocation |
 | Retain | Save source SHAs, evidence, model results, verification receipts, PR URLs and outcome state outside Git |
 
 Repair and delivery need a project-specific verification environment. An analysis-only installation does not establish that automatic repair or PR delivery is operational. `doctor` lists projects without a configured E2E check. Missing model entitlement, expired Tester tokens, unavailable middleware and source conflicts remain visible blocked results.
@@ -43,12 +44,16 @@ For a root-managed Linux deployment, a cron file can invoke one bounded maintena
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CRON_TZ=Asia/Shanghai
-0 3 * * * root flock -n /run/lock/yeying-tester-maintenance-cron.lock /usr/bin/python3 /root/.codex/skills/yeying-tester/scripts/maintenance.py --config /root/.config/yeying/tester/maintenance.json run >> /data/test-results-private/maintenance/scheduler.log 2>&1
+0 3 * * * root flock -n /run/lock/yeying-tester-maintenance-cron.lock /root/.codex/skills/yeying-tester/scripts/maintenance-scheduled.sh /root/.config/yeying/tester/maintenance.json >> /data/test-results-private/maintenance/scheduler.log 2>&1
 ```
 
-Install the cron file with owner `root:root` and mode `0644`. Create the log directory with mode `0700` and the log file with mode `0600`. The maintenance configuration remains mode `0600`. After installation, check `systemctl is-active cron`, inspect the cron file, run `doctor`, run one explicit maintenance cycle, and inspect `status` plus the private scheduler log. The outer `flock` prevents overlapping scheduled invocations. The controller has its own state lock as well. Tester batch activity is checked independently.
+Install the cron file with owner `root:root` and mode `0644`. Create the log directory with mode `0700` and the log file with mode `0600`. The maintenance configuration remains mode `0600`. After installation, check `systemctl is-active cron`, inspect the cron file, run `doctor`, run one explicit scheduled-wrapper invocation, and inspect `status`, notification receipts and the private scheduler log. The outer `flock` prevents overlapping scheduled invocations. The controller has its own state lock as well. Tester batch activity is checked independently.
 
 Setting `mode=repair` and `delivery.enabled=true` enables the controller to attempt a repair and PR delivery. Each affected project must also have a trusted E2E check that produces fresh passing evidence. `doctor` reports projects without E2E checks. The controller will refuse PR delivery when required verification is missing or fails. Do not label a unit test, stale report, or environment smoke check as E2E evidence. Model entitlement and Tester-token availability are also runtime prerequisites.
+
+Scheduled reports reuse Deployer's `operator/feishu-notify/common.sh` and `feishu_reminder.py` through the configured scene. The wrapper maps the dedicated Tester webhook from its existing private env file into that scene for one child process. It does not copy webhook credentials into the maintenance JSON. The invocation receipt is created with private permissions under `TMPDIR` or `/tmp`, then removed after the report attempt. The Feishu message summarizes the selected projects, evidence-based classification, proposed action, verification and PR state, and any blocking reason. Raw model logs and credentials are not sent. A failed or deferred run is also reported from that invocation's private command receipt.
+
+Use `scripts/maintenance-scheduled.sh` as the cron command. A direct invocation of `maintenance.py run` remains useful for manual work but does not send a Feishu message.
 
 ### Configuration ownership
 
@@ -73,6 +78,11 @@ Setting `mode=repair` and `delivery.enabled=true` enables the controller to atte
 | `delivery.github_skill` | Installed `yeying-github` directory |
 | `delivery.github_config` | Private GitHub skill configuration. Never exposed to the model process |
 | `delivery.author_name`, `delivery.author_email` | Optional Git author identity for controller-created commits |
+| `notifications.enabled` | `false` by default. Enables the scheduled Feishu report |
+| `notifications.feishu_config` | Private env file containing the Tester webhook and optional signing secret |
+| `notifications.deployer_common` | Deployer `operator/feishu-notify/common.sh` path |
+| `notifications.scene` | Existing Deployer scene, `default_notify` by default |
+| `notifications.prefix` | Text prefix for the maintenance report |
 
 Relative configuration paths resolve against the maintenance JSON directory. `~` resolves to the invoking account. Unknown configuration fields are rejected. `tester.py --config <json> …` can select a different Tester connection for an interactive query.
 

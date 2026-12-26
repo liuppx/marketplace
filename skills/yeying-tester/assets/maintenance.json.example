@@ -37,5 +37,12 @@
     "enabled": false,
     "github_skill": "~/.codex/skills/yeying-github",
     "github_config": "~/.yeying/skills/github/config.toml"
+  },
+  "notifications": {
+    "enabled": false,
+    "feishu_config": "/data/test-results-private/feishu.env",
+    "deployer_common": "~/code/deployer/operator/feishu-notify/common.sh",
+    "scene": "default_notify",
+    "prefix": "[Tester维护]"
   }
 }

@@ -17,3 +17,5 @@ During analysis, leave source files unchanged. During repair, edit only the expl
 Preserve assertions and existing coverage. Do not obtain a passing report by adding skips or expected failures, reducing retries or assertions, accepting errors, replacing a core service with a mock, or changing test selection. Leave production deployments, host configuration, middleware, credentials, Git history, remotes, hooks and scheduler definitions untouched. Do not commit, push, create a PR, merge, send notifications, or start background services. The deterministic controller handles configured verification and GitHub delivery after the editing phase.
 
 Return the supplied JSON schema. Evidence should be specific enough for another maintainer to reproduce the conclusion. Report limitations truthfully. An edited file, a green unit test or a model statement alone cannot prove that the original E2E case passes.
+
+Write all human-facing values in the returned JSON in Simplified Chinese. Keep repository names, case IDs, file paths, command names and exact error identifiers unchanged.

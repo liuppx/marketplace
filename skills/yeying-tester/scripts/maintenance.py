@@ -77,7 +77,7 @@ def load_config(path):
     path = path.expanduser().absolute()
     config = read_private(path)
     allowed = {"schema_version", "mode", "tester_config", "state_dir", "published_report_root", "source_repositories",
-               "fork_owner", "projects", "limits", "agent", "delivery", "test_lock_file"}
+               "fork_owner", "projects", "limits", "agent", "delivery", "notifications", "test_lock_file"}
     if set(config) - allowed or config.get("schema_version") != 1:
         raise ValueError("Unknown configuration keys or unsupported schema_version.")
     if config.get("mode", "analyze") not in ("analyze", "repair"):
@@ -101,6 +101,33 @@ def load_config(path):
     if limits["cycle_seconds"] > 14400 or limits["agent_seconds"] > limits["cycle_seconds"]:
         raise ValueError("A cycle is bounded to four hours and must cover its agent time budget.")
     config["limits"] = limits
+    notifications = config.setdefault("notifications", {})
+    if not isinstance(notifications, dict) or set(notifications) - {"enabled", "feishu_config", "deployer_common", "scene", "prefix"}:
+        raise ValueError("Notifications contain unsupported fields.")
+    if type(notifications.get("enabled", False)) is not bool:
+        raise ValueError("notifications.enabled must be a boolean.")
+    notifications.setdefault("enabled", False)
+    if notifications["enabled"]:
+        for key in ("feishu_config", "deployer_common"):
+            target = notifications.get(key)
+            if not isinstance(target, str) or not target:
+                raise ValueError(f"Enabled Feishu notifications require notifications.{key}.")
+            target_path = (path.parent / Path(target).expanduser()).absolute()
+            if target_path.is_symlink() or not target_path.is_file():
+                raise ValueError(f"Configured Feishu notification file is missing or unsafe: {key}.")
+            if key == "feishu_config":
+                if target_path.stat().st_mode & 0o077:
+                    raise ValueError("Feishu configuration must have permissions 0600 or stricter.")
+                if target_path.stat().st_size > 65536:
+                    raise ValueError("Feishu configuration exceeds its size limit.")
+            notifications[key] = str(target_path)
+        if not isinstance(notifications.get("scene", "default_notify"), str) or not re.fullmatch(
+                r"[a-z][a-z0-9_]{0,63}", notifications.get("scene", "default_notify")):
+            raise ValueError("notifications.scene must be a lowercase Deployer notify scene.")
+        notifications.setdefault("scene", "default_notify")
+        if not isinstance(notifications.get("prefix", "[Tester维护]"), str):
+            raise ValueError("notifications.prefix must be a string.")
+        notifications.setdefault("prefix", "[Tester维护]")
     repositories = config.get("source_repositories", {})
     projects = config.get("projects", {})
     if not isinstance(repositories, dict) or not repositories or "tester" not in repositories:
@@ -691,6 +718,16 @@ def doctor(config):
                        "command_root": bool(agent.get("command_root") and Path(agent["command_root"]).is_dir())}
     checks["mode"] = config["mode"]
     checks["delivery_enabled"] = config["delivery"].get("enabled", False)
+    notifications = config.get("notifications", {})
+    checks["notifications"] = {
+        "enabled": notifications.get("enabled", False),
+        "feishu_config": bool(notifications.get("feishu_config") and Path(notifications["feishu_config"]).is_file()),
+        "deployer_common": bool(notifications.get("deployer_common") and Path(notifications["deployer_common"]).is_file()),
+    }
+    checks["ready_for_scheduled_reporting"] = (
+        checks["notifications"]["enabled"] and checks["notifications"]["feishu_config"]
+        and checks["notifications"]["deployer_common"]
+    )
     checks["projects_without_e2e_verification"] = [name for name, value in config["projects"].items()
                                                 if not any(check["kind"] == "e2e" for check in value.get("checks", []))]
     checks["ready_for_analysis"] = checks["bubblewrap"] and all(checks["repositories"].values()) and all(checks["agent"].values())
