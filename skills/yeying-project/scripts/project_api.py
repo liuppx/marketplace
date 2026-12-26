@@ -30,6 +30,7 @@ from project_agent_context import (
 )
 from project_config import ConfigError, load as load_project_config
 import project_execution_observation as execution_observation
+import project_review
 
 
 class ProjectApiError(RuntimeError):
@@ -349,6 +350,8 @@ def build_parser() -> argparse.ArgumentParser:
     completed.add_argument("--not-completed", action="store_false", dest="completed")
     status.set_defaults(completed=None)
 
+    project_review.add_commands(subparsers)
+
     execution_one = subparsers.add_parser("execution-one", help="以 Agent 执行令牌读取任务与执行上下文")
     execution_one.add_argument("--task-id", type=int, required=True)
 
@@ -635,6 +638,21 @@ def main() -> int:
             if len(params) == 1:
                 raise ProjectApiError("status 需要 --flow-item-id、--completed 或 --not-completed")
             data = request_api(config, "POST", "/api/project/task/update", params)
+        elif args.command == "execution-inbox":
+            response = request_api(config, "GET", "/api/project/execution/workbench", {
+                "project_id": project_review.positive(args.project_id), "filter": args.filter,
+                "page": project_review.positive(args.page),
+            })
+            data = project_review.inbox_view(response, args.project_id)
+        elif args.command == "execution-review":
+            response = request_api(config, "GET", "/api/project/execution/one", {
+                "task_id": project_review.positive(args.task_id), "view": "review",
+            }, profile=args.profile)
+            data = project_review.review_view(response, args.task_id)
+        elif args.command == "execution-follow-up":
+            payload = project_review.follow_up_request(args)
+            response = request_api(config, "POST", "/api/project/execution/followup", payload)
+            data = project_review.follow_up_result(response, payload)
         elif args.command == "execution-one":
             task = request_api(config, "GET", "/api/project/task/one", {"task_id": args.task_id}, profile="agent")
             content = request_api(config, "GET", "/api/project/task/content", {"task_id": args.task_id}, profile="agent")
@@ -857,7 +875,7 @@ def main() -> int:
             data = request_api(config, "GET", "/api/file/move", {"ids": args.ids, "pid": args.pid})
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0
-    except (ProjectApiError, execution_observation.ObservationError, OSError) as exc:
+    except (ProjectApiError, project_review.ReviewError, execution_observation.ObservationError, OSError) as exc:
         print(f"错误 {execution_observation.redact(exc, state)}", file=sys.stderr)
         return 1
     finally:

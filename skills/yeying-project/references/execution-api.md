@@ -9,6 +9,34 @@
 - 两类令牌都受签发用户、项目成员、任务可见性和相应操作权限限制。审批及扩大或移除已有预算只接受网页登录的实际用户，常规 AK/SK 也不能续额。
 - `run_secret` 用于限时状态回报，`observation_secret` 用于有限用量与停止回执，两者分别保存在本地状态文件，彼此不能替代。命令输出不包含密钥。
 
+## 先查工作台和审核摘要
+
+需要 Project 服务端已完成 2026-12-26 的跟进迁移及配套代码升级。未提供摘要的旧服务会返回明确错误，客户端不会自动退回到包含讨论、附件和完整历史的读取。可按实际需要显式运行旧版 `execution-one`。
+
+```bash
+python3 scripts/project_api.py execution-inbox --project-id 8 --filter waiting --page 1
+python3 scripts/project_api.py execution-review --task-id 123
+python3 scripts/project_api.py execution-review --task-id 123 --profile project
+```
+
+`execution-inbox` 使用常规项目令牌，限定一个项目，列出当前账号参与、待审或负责跟进的任务。每页最多 50 条，返回实际分类、页码、总数和 `last_page`。默认 `auto`，翻页时传回实际分类。输出保留当前关卡类型、确认人离开项目提示、跟进、逾期、失败证据类型与运行状态，不复制配置提案、运行身份和完整事件。
+
+`execution-review` 只发一次 GET。默认 `[agent]`，也可明确选择 `[project]`，鉴权失败不会换用更高权限重试。核对 `review.revision`、`head_sha`、`risk`、`acceptance`、`gates`、`missing`、`evidence` 和 `next_step`。遇到 `needs_reassignment` 时将改派建议交给负责人，失去权限的原确认人或跟进人无法继续处理。Agent 的 `report` 只反映本修订执行情况。预算的 `request_blockers` 约束新运行，最终验收以服务端的关卡和证据校验为准。所有 AK/SK 都不能代表人工审批。
+
+## 指派一条跟进
+
+先用常规令牌读取摘要并核对 `permissions.set_follow_up`。下列值只展示参数，实际采用服务器回读的版本号、可查看该任务的项目成员和未来时间。
+
+```bash
+python3 scripts/project_api.py execution-follow-up \
+  --task-id 123 --revision 4 --follow-up-version 0 --owner-id 7 \
+  --reason "缺少回归环境" --next-action "恢复环境后重新运行约定用例" \
+  --resume-when "当前提交的必需用例全部通过" --review-at "2030-01-02T14:00:00+08:00"
+python3 scripts/project_api.py execution-review --task-id 123 --profile project
+```
+
+跟进人、原因、下一步和恢复条件必填，三个文本字段分别最多 500 字。复查时间须包含秒与时区，由服务端判定未来时刻。成功时 `version` 增一，任务修订不变。再次更新或结束后版本不会归零。遇到响应丢失、版本冲突或回执不匹配先回读，确认同一内容是否已落库。出现 `stale` 时核对新目标，出现 `needs_reassignment` 时请负责人重新指派。暂停期间自动化写入被拒绝。人写的跟进只能由实际负责人修改，有权限的实际用户可以在网页记录处理结果。此命令只发送 `action=set`，不会审批、恢复、重新执行、自动到期处理或发评论。
+
 ## 执行顺序
 
 1. `execution-one --task-id` 使用 Agent 令牌读取任务、正文、工作流、附件、匹配任务的对话及执行详情。先确认目标、验收、风险和必要人工决定，记录当前修订。

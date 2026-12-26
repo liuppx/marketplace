@@ -65,10 +65,16 @@ python3 scripts/project_api.py projects
 - [API and authentication](references/api.md)
 - [Local Agent execution API](references/execution-api.md)
 
+## Review and follow-up
+
+Run `execution-inbox --project-id 8 --filter auto` with regular project credentials to see your task queue. Use `execution-review --task-id 123` for a single read of the current target, evidence, gates, execution report, next step and budget. It defaults to the restricted agent credentials. Use `--profile project` to explicitly select regular credentials.
+
+With the appropriate project or task role, `execution-follow-up` can set one assignment using both the task revision and follow-up version. Include the owner, reason, next action, a time with an explicit offset, and the condition for resuming. Re-read on conflict or uncertain delivery. Approvals, changes to human-authored assignments and resolution require a signed-in person. See the [execution contract](references/execution-api.md) for examples.
+
 ## Execution budgets and local stopping
 
 Task-wide authorization time, run count, Tokens and micro-USD limits are optional and cumulative across revisions, pauses and retries. Unknown usage stays unknown, client-reported costs remain unverified by provider billing, and increasing or removing an existing limit requires a logged-in human.
 
 Use `execution-plan` with a JSON proposal, claim budgeted runs with `--supervised`, and declare only the `--usage-metric` values the host can supply. Token or cost budgets require a private, run-bound cumulative usage file. The local supervisor stops its own process session at the monotonic deadline, on invalid or exhausted usage, or when Project control is unavailable. It saves and uploads separate stop observations, with durable retries through `execution-observe --retry`.
 
-An observation credential allows bounded reporting after ordinary authorization is revoked. It cannot resume execution or approve a task. Generic supervision reports native host interruption as unavailable. Browser budget controls, native model interruption and provider billing still require their own verification. See the [execution contract](references/execution-api.md) for file formats, final settlement and rollout order.
+An observation credential allows bounded reporting after ordinary authorization is revoked. It cannot resume execution or approve a task. Generic supervision reports native host interruption as unavailable. Full-page budget interaction, native model interruption and provider billing still require their own verification. See the [execution contract](references/execution-api.md) for file formats, final settlement and rollout order.

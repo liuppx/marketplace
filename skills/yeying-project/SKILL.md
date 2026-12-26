@@ -1,6 +1,6 @@
 ---
 name: yeying-project
-description: Manage YeYing Project development tasks and connect local Codex, Claude, or other Agent sessions to Project execution records through signed APIs. Read task context, manage cumulative execution budgets, request and claim runs, report progress and bounded usage or stop observations, associate execution archives and GitHub PR results, and manage the Project file cabinet. Use when a YeYing product task needs traceable collaboration; hidden prompts or hidden reasoning are never claimed as captured.
+description: Manage YeYing Project development tasks and connect local Codex, Claude, or other Agent sessions to Project execution records through signed APIs. Read scoped inboxes and decision summaries, assign versioned follow-ups, read task context, manage cumulative execution budgets, request and claim runs, report progress and bounded usage or stop observations, associate execution archives and GitHub PR results, and manage the Project file cabinet. Use when a YeYing product task needs traceable collaboration; hidden prompts or hidden reasoning are never claimed as captured.
 ---
 
 # Community Project Collaboration
@@ -86,6 +86,8 @@ python3 scripts/project_lifecycle.py archive-link --state /path/to/repository/.p
 python3 scripts/project_lifecycle.py advance --state /path/to/repository/.project/lifecycle-123.json --to implementation
 
 # Project-backed Agent run. Request uses [project], claim and report use [agent].
+python3 scripts/project_api.py execution-inbox --project-id 8 --filter auto
+python3 scripts/project_api.py execution-review --task-id 123
 python3 scripts/project_api.py execution-one --task-id 123
 python3 scripts/project_api.py execution-request --task-id 123 --revision 1
 python3 scripts/project_api.py execution-claim --task-id 123 --run-id 456 --source-tool codex --model "<model-id>" --session-id "<session-id>"
@@ -160,7 +162,7 @@ All successful commands print JSON to stdout. Failures print a concise error to 
 1. Resolve or create the task. If the user gives a task ID, call `task`; otherwise list `projects` and `tasks`, or use `task-create` when the request has no existing task.
 2. Bind the repository with `project_lifecycle.py bind` or create-and-bind it with `project_lifecycle.py create`. For AK/SK requests, omitting `--owner` makes Project assign the task to the user who issued the current credential; use `--owner` only to assign another Project member, and `--allow-unassigned` only for an intentionally unclaimed backlog task. Concrete development tasks must pass `--times '["start","end"]'`; `create` fails closed when the plan window is missing unless `--allow-unscheduled` is explicit. Deploy the Project server support before a client version that relies on this default-owner behavior. Ignore the repository-root `/.project/` directory; keep AK/SK out of it. Existing root-level `.project-*` state remains supported for compatibility.
 3. Read the task and recent discussion. Record scope, risks, alternatives, acceptance criteria and test plan. For durable architecture, API, permission or cross-project decisions, maintain the proposal in the affected repository's existing `docs/` structure. For a small local change, record the recommendation and acceptance criteria in the task. Link the reviewed document version or PR when available.
-4. For automation-managed tasks, read the current server state and revision with `execution-one`. Project owns approvals and state transitions. Obtain explicit solution approval before changing code. A verbal or hidden approval that has no traceable Project reference does not satisfy the gate. Local lifecycle state is a recovery and archive snapshot only and cannot authorize work or mark it complete.
+4. For automation-managed tasks, read the current decision and revision with `execution-review`. Use `execution-one` when the work needs files, task content or discussion. Project owns approvals and state transitions. Obtain explicit solution approval before changing code. A verbal or hidden approval that has no traceable Project reference does not satisfy the gate. Local lifecycle state is a recovery and archive snapshot only and cannot authorize work or mark it complete.
 5. Inspect the local repository and perform the requested work using its own instructions and quality gates. Keep structured implementation records in the lifecycle state.
 6. Before verification, inspect and update affected local `docs` and `books/yeying` documents. Record the paths, update status, no-change reason when applicable, and cross-project impact as a `documentation` record. PlantUML is optional and should be used only when it makes a complex flow easier to read.
 7. When a task requires E2E or user-workflow tests, follow [references/testing.md](references/testing.md) and add them to the shared `tester` repository; do not add E2E cases to the product repo. Keep implementation-internal unit tests in the product's native suite when appropriate. Run verification and record `passed=true` only when the acceptance criteria, test results, and documentation closeout are covered. Use `github-api-push` for GitHub push/PR operations, then record the exact repository, branch, commit SHA, PR URL/number, CI and review state in a `pull_request` record.
@@ -169,6 +171,12 @@ All successful commands print JSON to stdout. Failures print a concise error to 
 10. Keep the user's chat response aligned with what was written back to Project.
 
 For automation-managed tasks, follow [references/execution-api.md](references/execution-api.md). The server task revision and approval gates are authoritative. Keep `project_lifecycle.py` for legacy task compatibility, local recovery and archive metadata. Do not use its local `advance` result as Project task status.
+
+### 审核与阻塞跟进
+
+先用常规项目令牌运行 `execution-inbox --project-id <id> --filter auto`，按审核、等待、执行中的顺序读取当前账号的事项。需要某个分类时显式传 `review`、`waiting`、`running` 或 `all`。用 `execution-review --task-id <id>` 一次获取当前修订、风险、目标提交、证据、下一步、跟进和累计预算。默认使用受限令牌，只有常规令牌时显式加 `--profile project`。检查 `permissions` 和 `next_step`，执行成功、预算剩余或本地记录均不代表人工确认。
+
+用户授权安排跟进且具备权限时，使用常规项目令牌调用 `execution-follow-up`。同时携带刚读到的任务修订和跟进版本，明确跟进人、原因、下一步、带时区复查时间与恢复条件。跟进不改变任务状态或执行权限。写入超时或遇到冲突先回读，禁止直接换成新版本覆盖他人的处理。人工跟进、结束跟进和审批保留给网页登录的实际用户。只在有新决策、证据变化或需要人处理时反馈，避免把工作台、历史事件和原始日志复制到评论。字段及示例见[执行接口](references/execution-api.md)。
 
 ### 执行预算与停止反馈
 
