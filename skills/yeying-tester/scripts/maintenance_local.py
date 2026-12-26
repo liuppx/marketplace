@@ -40,6 +40,7 @@ def readiness(settings):
     node = Path(settings["node_home"])
     return {
         "manager": (home / "scripts/local-source-services.py").is_file(),
+        "browser_runtime": (home / "scripts/browser-runtime.sh").is_file(),
         "playwright": (home / "node_modules/@playwright/test/cli.js").is_file(),
         "browser": any((home / "browsers").glob("chromium-*/chrome-linux*/chrome")),
         "node": all(os.access(node / "bin" / name, os.X_OK) for name in ("node", "npm")),
@@ -177,6 +178,25 @@ def node_sources_match(release, candidate):
         raise ValueError("Node privileged specs or helpers differ from the trusted Tester release.")
 
 
+def failure_cases(path):
+    """Include only bounded case identifiers and counts in maintenance reports."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
+            return ""
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict) or not isinstance(data.get("cases"), list):
+            return ""
+        failed = [case for case in data["cases"] if isinstance(case, dict) and case.get("outcome") != "expected"]
+        identifiers = sorted({key for case in failed if isinstance(case.get("case_ids"), list)
+                              for key in case["case_ids"] if isinstance(key, str) and
+                              re.fullmatch(r"[A-Z][A-Z0-9-]{0,29}-[0-9]{3}", key)})
+        if failed:
+            return f" {len(failed)} of {len(data['cases'])} cases need attention. " + ", ".join(identifiers[:8])
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
 def trusted_node_checks(settings, workspace, private, values, timeout):
     release = Path(settings["tester_home"]).resolve()
     node_sources_match(release, workspace / "repositories/tester")
@@ -192,12 +212,13 @@ def trusted_node_checks(settings, workspace, private, values, timeout):
            "TESTER_LOCAL_SOURCE_MODE": "1", "TESTER_SCHEDULED_FULL": "1", "TEST_TITLE_LANG": "zh",
            "TESTER_ENV_FILE": settings["env_file"], "TEST_ENV": "local", "PWWORKERS": "1",
            "TESTER_RUNTIME_DIR": str(runtime), "TESTER_ANALYSIS_RESULTS_FILE": str(path)}
-    argv = ["node", "node_modules/@playwright/test/cli.js", "test", "--config=playwright.safe.config.ts",
+    argv = ["bash", "scripts/browser-runtime.sh", "node", "node_modules/@playwright/test/cli.js",
+            "test", "--config=playwright.safe.config.ts",
             "--project=node", "--workers=1", "--grep", "|".join(NODE_HOST_CASES)]
     try:
         run_logged(argv, release, runtime / "playwright.log", min(timeout, 240), env=env)
     except ProcessFailure as error:
-        raise ProcessFailure("Trusted Node database or notification checks failed. See node-trusted/playwright.log.",
+        raise ProcessFailure("Trusted Node database or notification checks failed. See node-trusted/playwright.log." + failure_cases(path),
                              error.returncode) from None
     cases = json.loads(path.read_text()).get("cases", [])
     if sorted(case.get("case_ids", []) for case in cases) != [[key] for key in NODE_HOST_CASES]:
@@ -237,7 +258,8 @@ def run_local(config, project, workspace, home, private, commits, changes, log, 
             try:
                 receipt = run_logged(command, workspace, log, remaining())
             except ProcessFailure as error:
-                raise ProcessFailure(f"{project} Playwright verification failed. See {log.name}.",
+                raise ProcessFailure(f"{project} Playwright verification failed. See {log.name}." +
+                                     failure_cases(workspace / "output" / (project + ".json")),
                                      error.returncode) from None
             if trusted:
                 receipt["trusted_node_cases"] = list(NODE_HOST_CASES)

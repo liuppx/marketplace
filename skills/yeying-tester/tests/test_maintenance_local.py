@@ -147,6 +147,26 @@ class LocalGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "boolean"):
             self.load()
 
+    def test_trusted_node_invokes_installed_browser_isolation(self):
+        cfg = self.load()
+        def run(args, cwd, log, timeout, env):
+            self.assertEqual(args[:3], ["bash", "scripts/browser-runtime.sh", "node"])
+            self.assertEqual(cwd, self.root / "deployed")
+            self.assertEqual(args[-1], "|".join(local.NODE_HOST_CASES))
+            maintenance.private_json(Path(env["TESTER_ANALYSIS_RESULTS_FILE"]),
+                                     {"cases": [{"case_ids": [key]} for key in local.NODE_HOST_CASES]})
+        fixture = dict(NODE_API_URL="http://127.0.0.1:8200", NODE_TEST_DATABASE="tester_node_e2e_" + "b" * 16)
+        with patch.object(local, "node_sources_match"), patch.object(local, "run_logged", side_effect=run):
+            self.assertTrue(local.trusted_node_checks(cfg["local_source"], self.root, self.root, fixture, 300).is_file())
+
+    def test_verification_error_exposes_only_case_numbers(self):
+        path = self.root / "result"
+        maintenance.private_json(path, {"cases": [{"case_ids": ["PJ-050", "private URL"], "outcome": "unexpected"},
+                                                 {"case_ids": ["PJ-051"], "outcome": "expected"}]})
+        self.assertEqual(local.failure_cases(path), " 1 of 2 cases need attention. PJ-050")
+        path.write_text("invalid")
+        self.assertEqual(local.failure_cases(path), "")
+
     def test_node_both_parts_must_pass_with_no_duplicates_or_skips(self):
         def case(key):
             return {"id": key, "project": "node", "case_ids": [key], "file": "products/node/tests/api.spec.ts",
