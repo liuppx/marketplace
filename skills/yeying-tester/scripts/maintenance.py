@@ -34,6 +34,7 @@ DEFAULT_CONFIG = Path.home() / ".config/yeying/tester/maintenance.json"
 DEFAULT_LIMITS = {
     "history_limit": 10, "failure_projects_per_run": 1, "agent_seconds": 900, "cycle_seconds": 3600,
     "retry_seconds": 21600, "coverage_interval_seconds": 604800, "pr_recheck_seconds": 86400,
+    "verification_wait_seconds": 600,
     "max_patch_files": 25, "max_patch_bytes": 256000,
 }
 PROTECTED_PATH = re.compile(r"(?:^|/)(?:\.git(?:hub)?|\.codex|\.claude|\.env(?:\..*)?|node_modules|vendor|credentials)(?:/|$)")
@@ -101,6 +102,8 @@ def load_config(path):
         raise ValueError("Use history_limit 1-50 and failure_projects_per_run 1-5.")
     if limits["cycle_seconds"] > 14400 or limits["agent_seconds"] > limits["cycle_seconds"]:
         raise ValueError("A cycle is bounded to four hours and must cover its agent time budget.")
+    if limits["verification_wait_seconds"] > 3600:
+        raise ValueError("Verification lock wait is limited to one hour.")
     config["limits"] = limits
     notifications = config.setdefault("notifications", {})
     if not isinstance(notifications, dict) or set(notifications) - {"enabled", "feishu_config", "deployer_common", "scene", "prefix"}:
@@ -217,15 +220,21 @@ def load_config(path):
 
 
 @contextmanager
-def lock_file(path, *, create=True):
+def lock_file(path, *, create=True, wait_seconds=0):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     flags = os.O_RDWR | (os.O_CREAT if create else 0) | os.O_NOFOLLOW
     descriptor = os.open(path, flags, 0o600)
     try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Busy("A test batch or another maintenance invocation holds the configured lock.") from None
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                delay = deadline - time.monotonic()
+                if delay <= 0:
+                    raise Busy("A test batch or another maintenance invocation holds the configured lock.") from None
+                time.sleep(min(5, delay))
         yield
     finally:
         os.close(descriptor)
@@ -648,6 +657,7 @@ def publish(config, task, workspace, private, commits, changes, receipts, result
         git(repo, "-c", "user.name=" + delivery.get("author_name", "YeYing Tester maintenance"),
             "-c", "user.email=" + delivery.get("author_email", "tester-maintenance@users.noreply.github.com"),
             "-c", "commit.gpgsign=false", "commit", "-m", message)
+        verified_tree = git(repo, "rev-parse", "HEAD^{tree}")
         body = private / ("pr-" + name + ".md")
         body.write_text(description)
         body.chmod(0o600)
@@ -656,12 +666,13 @@ def publish(config, task, workspace, private, commits, changes, receipts, result
         run_logged([*argv, "--dry-run"], repo, private / ("delivery-dry-run-" + name + ".log"), min(300, remaining()))
         run_logged(argv, repo, private / ("delivery-" + name + ".log"), min(600, remaining()))
         head = git(repo, "rev-parse", "HEAD")
-        if head != git(repo, "rev-parse", "origin/main"):
-            raise ValueError("GitHub delivery did not align the verified origin/main.")
+        if head != git(repo, "rev-parse", "origin/main") or verified_tree != git(repo, "rev-parse", "HEAD^{tree}"):
+            raise ValueError("GitHub delivery did not align the verified tree and origin/main.")
         text = (private / ("delivery-" + name + ".log")).read_text()
         urls = re.findall(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+", text)
-        if not urls:
-            raise ValueError("GitHub delivery did not return a pull request URL.")
+        expected_prefix = "https://github.com/" + commits[name]["upstream"] + "/pull/"
+        if not urls or not urls[-1].startswith(expected_prefix):
+            raise ValueError("GitHub delivery did not return a pull request URL for the configured community repository.")
         published[name] = {"commit": head, "pr": urls[-1], "files": files}
         private_json(private / "delivery-receipt.json", {"status": "publishing", "repositories": published})
     private_json(private / "delivery-receipt.json", {"status": "published", "repositories": published})
@@ -703,8 +714,11 @@ def process_task(config, task, run, remaining):
     if result["classification"] == "unresolved":
         return {**outcome, "status": "blocked", "reason": "The analysis did not establish a cause."}
     if config["mode"] != "repair" or result["status"] in ("blocked", "no_change"):
+        if config["mode"] == "repair" and task["kind"] == "failure" and result["status"] == "no_change":
+            return {**outcome, "status": "blocked", "reason": "No verified recovery for this failed batch."}
         return outcome
     writable = config["projects"][task["project"]]["writable_repositories"]
+    private_json(workspace / "analysis.json", result)
     value, receipt = run_agent(config["agent"], workspace, private, commits, "repair", task_prompt(task, "repair", commits, writable),
                                min(config["limits"]["agent_seconds"], remaining()),
                                writable_repositories=writable)
@@ -714,14 +728,19 @@ def process_task(config, task, run, remaining):
         raise ValueError("The proposed patch changes a read-only dependency repository.")
     private_json(private / "repair.json", {"result": result, "process": receipt, "changes": changes})
     if not changes:
-        if result["status"] != "no_change" or result["classification"] == "unresolved":
+        if task["kind"] == "failure" or result["status"] != "no_change" or result["classification"] == "unresolved":
             return {**outcome, "status": "blocked", "result": result, "reason": "Repair produced no supported patch."}
         return {**outcome, "status": "no_change", "result": result}
     if result["status"] != "changed" or result["classification"] == "unresolved":
         raise ValueError("Source changes disagree with the agent's supported repair result.")
+    # Reject changes that no configured runner can execute before waiting on the GPU.
+    for affected in affected_projects(config, task, changes):
+        if any(check.get("runner") == "local-source" for check in config["projects"].get(affected, {}).get("checks", [])):
+            maintenance_local.validate_scope(affected, changes)
     patch_before_verification = source_snapshot(workspace, changes)
     prepare_verification(workspace, changes, commits)
-    with lock_file(Path(config.get("test_lock_file", config["state_dir"] + "/verification.lock"))):
+    wait = min(config["limits"]["verification_wait_seconds"], max(0, remaining() - 120))
+    with lock_file(Path(config.get("test_lock_file", config["state_dir"] + "/verification.lock")), wait_seconds=wait):
         receipts = verify(config, task, workspace, private, commits, remaining, changes)
     # Verification runs untrusted repository code. Check its effects before committing anything.
     final_changes = inspect_changes(config, workspace, commits, secrets)
@@ -865,6 +884,7 @@ def run_cycle(config, *, collect_only=False, projects=None):
                 if summary["pull_requests"]:
                     private_json(root / "state.json", state)
                 for task in tasks:
+                    task["tracked_pull_requests"] = summary["pull_requests"]
                     remaining()
                     try:
                         outcome = process_task(config, task, run, remaining)

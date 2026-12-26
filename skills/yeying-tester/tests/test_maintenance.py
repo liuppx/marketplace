@@ -176,6 +176,18 @@ class FilesystemTests(TemporaryTests):
         with lock_file(target):
             pass
 
+    def test_only_a_requested_bounded_wait_retries_the_batch_lock(self):
+        path = self.root / "batch.lock"
+        with patch("maintenance.fcntl.flock", side_effect=[BlockingIOError(), None]) as acquire, \
+                patch("maintenance.time.sleep") as sleep:
+            with lock_file(path, wait_seconds=30):
+                self.assertEqual(acquire.call_count, 2)
+            sleep.assert_called_once_with(5)
+        with lock_file(path):
+            with self.assertRaises(Busy):
+                with lock_file(path, wait_seconds=0.01):
+                    self.fail("Acquired an already-held lock")
+
     def test_lock_does_not_follow_symlinks(self):
         original = self.root / "original"
         original.write_text("keep")
@@ -361,6 +373,57 @@ class PatchTests(TemporaryTests):
 
     def inspect(self):
         return inspect_changes(self.config, self.workspace, self.commits)
+
+    def test_controller_commits_only_after_verification_and_records_the_remote_head(self):
+        # Local Git with a stand-in for the external GitHub adapter. No network or credentials.
+        import shutil
+        wrapper = self.root / "github/scripts/github_delivery.py"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text(
+            "import pathlib,subprocess,sys\n"
+            "p=pathlib.Path(__file__).parent/'dry'\n"
+            "if '--dry-run' in sys.argv: p.touch()\n"
+            "else:\n"
+            " assert p.is_file()\n"
+            " subprocess.run(['git','update-ref','refs/remotes/origin/main','HEAD'],check=True)\n"
+            " print('https://github.com/community/tester/pull/42')\n")
+        auth = self.root / "empty.toml"
+        auth.touch(mode=0o600)
+        cfg = {**self.config, "mode": "repair", "agent": {}, "fork_owner": "member", "state_dir": str(self.root),
+               "projects": {"node": {"writable_repositories": ["tester"], "checks": [
+                   {"kind": "e2e", "runner": "local-source", "result_file": "output/node.json",
+                    "repository": "tester", "argv": ["fixture"]}]}},
+               "delivery": {"enabled": True, "github_config": str(auth), "github_skill": str(self.root / "github")}}
+        task = {"project": "node", "kind": "failure", "fingerprint": "abc", "evidence": {}}
+        self.commits["tester"]["upstream"] = "community/tester"
+
+        def prepare(config, task, workspace):
+            shutil.copytree(self.repo, workspace / "repositories/tester")
+            return self.commits
+
+        def agent(config, workspace, private, commits, phase, *args, **kwargs):
+            if phase == "analysis":
+                return result(), {}
+            target = workspace / "repositories/tester/products/node/tests/api.spec.ts"
+            target.write_text(target.read_text() + "// additional coverage\n")
+            return result(status="changed"), {}
+
+        def check(config, project, workspace, *args):
+            self.assertFalse((wrapper.parent / "dry").exists())
+            private_json(workspace / "output/node.json", {"status": "passed", "cases": [executed_case()]})
+            return {"exit_code": 0}
+
+        with patch("maintenance.prepare_repositories", side_effect=prepare), \
+                patch("maintenance.run_agent", side_effect=agent), patch("maintenance.configured_secrets", return_value=[]), \
+                patch("maintenance_local.run_local", side_effect=check), patch("maintenance.existing_delivery_pr", return_value=None):
+            outcome = maintenance.process_task(cfg, task, self.root, lambda: 900)
+        directory = self.root / "node-failure"
+        repo = directory / "workspace/repositories/tester"
+        self.assertEqual(outcome["status"], "published")
+        self.assertEqual(outcome["verification"][0]["passed"], 1)
+        self.assertEqual(outcome["repositories"]["tester"]["commit"], maintenance.git(repo, "rev-parse", "origin/main"))
+        self.assertEqual(read_private(directory / "delivery-receipt.json")["repositories"], outcome["repositories"])
+        self.assertIn("[tester-maintenance:abc]", maintenance.git(repo, "log", "-1", "--format=%B"))
 
     def test_operator_patch_is_private_and_product_scoped(self):
         self.config["projects"] = {key: {"writable_repositories": ["tester"]} for key in ("book", "node")}
@@ -646,6 +709,17 @@ class ControllerTests(TemporaryTests):
         self.config = {"state_dir": str(self.root / "state"), "tester_config": str(self.root / "tester.json"),
                        "mode": "analyze", "agent": {}, "limits": dict(maintenance.DEFAULT_LIMITS), "projects": {"node": {}}}
         self.task = {"project": "node", "kind": "failure", "fingerprint": "fingerprint", "evidence": {}}
+
+    def test_a_failed_batch_is_not_resolved_by_an_empty_repair_or_pending_pr(self):
+        self.config["mode"] = "repair"
+        self.config["projects"]["node"]["writable_repositories"] = ["tester"]
+        finding = {**result(), "status": "analyzed", "classification": "test"}
+        pending = {**finding, "status": "no_change", "summary": "Pending PR and rerun."}
+        with patch("maintenance.prepare_repositories", return_value={}), \
+                patch("maintenance.run_agent", side_effect=[(finding, {}), (pending, {})]):
+            outcome = maintenance.process_task(self.config, self.task, self.root, lambda: 900)
+        self.assertEqual(outcome["status"], "blocked")
+        self.assertEqual(read_private(self.root / "node-failure/workspace/analysis.json"), finding)
 
     def test_busy_test_queue_captures_evidence_without_running_a_model(self):
         packet = {"overview": {"queue": {"active": {"id": "test-batch"}, "queued": 0}}}

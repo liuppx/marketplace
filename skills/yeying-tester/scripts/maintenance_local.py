@@ -56,6 +56,9 @@ def validate_scope(project, changes):
         if name == "tester":
             if any(not file.startswith(("products/", "docs/test-cases/")) for file in files):
                 raise ValueError("Shared Tester changes need independent full-suite verification.")
+            if any(not (file.startswith(f"products/{project}/") or file == f"docs/test-cases/{project}.md")
+                   for file in files):
+                raise ValueError("This local verification workspace covers only the selected product. Split cross-project edits.")
         elif name != project or project not in STATIC | {"wallet"}:
             raise ValueError("Service source changes need an isolated candidate service builder.")
 

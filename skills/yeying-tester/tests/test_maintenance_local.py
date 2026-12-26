@@ -50,7 +50,8 @@ class LocalGateTests(unittest.TestCase):
     def test_deployed_services_cannot_pass_for_unexecuted_patches(self):
         local.validate_scope("node", {"tester": ["products/node/tests/flow.spec.ts"]})
         local.validate_scope("book", {"book": ["reader/index.md"]})
-        for change in ({"node": ["src/server.ts"]}, {"tester": ["scripts/local-source-services.py"]}):
+        for change in ({"node": ["src/server.ts"]}, {"tester": ["scripts/local-source-services.py"]},
+                       {"tester": ["products/wallet/tests/login.spec.ts"]}, {"tester": ["docs/test-cases/chat.md"]}):
             with self.assertRaises(ValueError):
                 local.validate_scope("node", change)
 

@@ -70,7 +70,7 @@ Use `scripts/maintenance-scheduled.sh` as the cron command. A direct invocation 
 | `source_repositories` | Product slug to existing source checkout. Dirty files, local branches and remotes are preserved |
 | `projects` | Allowed products, their source repository list, explicit writable subset and trusted verification command definitions |
 | `fork_owner` | Authorized contributor account. Required for repair mode, and distinct from the community owner |
-| `test_lock_file` | Optional existing Tester lock file. Verification attempts this lock without waiting |
+| `test_lock_file` | Optional existing Tester lock file. Operator verification returns immediately on contention. Scheduled repair waits up to the configured limit |
 | `agent.command` | Explicit Codex executable path |
 | `agent.command_root` | Installation directory that must be visible read-only inside bubblewrap |
 | `agent.auth_file` | Existing private Codex auth JSON. A temporary copy is removed after each subprocess. An optional top-level `url` supplies the model endpoint when `agent.provider_url` is unset |
@@ -99,6 +99,7 @@ The Codex credential JSON may contain `OPENAI_API_KEY` and an optional `url`, fo
 | `failure_projects_per_run` | 1 failure investigation, maximum 5 |
 | `agent_seconds` | 900 seconds per model phase |
 | `cycle_seconds` | 3600 seconds per invocation, maximum 14400 |
+| `verification_wait_seconds` | 600 seconds to wait for the shared test lock once a patch is ready, maximum 3600 |
 | `retry_seconds` | 21600 seconds before reconsidering unchanged blocked or analyzed work |
 | `coverage_interval_seconds` | 604800 seconds between completed coverage reviews of one product |
 | `pr_recheck_seconds` | 86400 seconds before revisiting unchanged findings already delivered in a PR |
@@ -160,7 +161,7 @@ state_dir/
 
 Files are mode `0600`, directories are mode `0700`. Raw model event logs stay in private state because model output and tool output can contain sensitive source context. Only sanitized evidence and reviewed PR text may leave this directory. Temporary model auth copies are deleted after the invocation. A process timeout or stop signal kills its process group.
 
-The maintenance lock prevents overlapping invocations. An active or queued Tester batch defers model work. Verification attempts Tester's existing batch lock without waiting. Analysis may still overlap a batch that starts after the initial snapshot, so the model process has no access to test services or deployment files. Shared production network access remains a limitation because the model endpoint and GitHub need outbound connectivity. Bubblewrap is a filesystem and process boundary, with the host network deliberately shared.
+The maintenance lock prevents overlapping invocations. An active or queued Tester batch defers model work. A repair prepared during another batch waits on Tester's existing batch lock for at most `verification_wait_seconds`, reserving at least two minutes of the cycle for execution. Manual verification and the maintenance lock remain nonblocking. Analysis may still overlap a batch that starts after the initial snapshot, so the model process has no access to test services or deployment files. Shared production network access remains a limitation because the model endpoint and GitHub need outbound connectivity. Bubblewrap is a filesystem and process boundary, with the host network deliberately shared.
 
 To stop a running invocation, send `SIGTERM` to its controller process and inspect `latest.json` and the private logs. No background daemon is installed by this skill. To suspend an externally managed periodic invocation, disable that scheduler entry independently. Preserve state when diagnosing repeated blockers. Deleting state discards cooldown history and can cause repeated analysis or PR work.
 

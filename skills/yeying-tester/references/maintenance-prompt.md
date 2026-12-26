@@ -12,6 +12,10 @@ Compare requirements, the documented case catalog, executable specs and recorded
 
 ## Changes
 
+In the repair phase, read the sanitized investigation in `/workspace/analysis.json` first. Use it as evidence and verify the details against source. Look at `tracked_pull_requests` in the evidence and the corresponding fork commits. When an open PR already implements the same correction, cite its URL and the matching change and return blocked pending merge and rerun. Never duplicate the patch. A prior PR is not evidence that the current batch passed.
+
+For a product coverage task, keep one user journey and its assertions under the assigned product. Reuse existing helpers from dependencies without editing their test suites. Record necessary changes to other suites as follow-up findings. If the local-source gate cannot build a shared service or Tester launcher change, describe the exact change and required verification as a blocker. Never represent a passing deployed binary as verification of modified source.
+
 During analysis, leave source files unchanged. During repair, edit only the explicitly allowed repository source. Keep one coherent repair and the regression cases it requires. Prefer adding a regression that demonstrates the original failure before applying a minimal fix. Update the corresponding Tester case documentation and dependency manifest when required. Record the product contract that justifies a test correction. If missing evidence prevents a justified correction, return blocked with a concrete next observation.
 
 Preserve assertions and existing coverage. Do not obtain a passing report by adding skips or expected failures, reducing retries or assertions, accepting errors, replacing a core service with a mock, or changing test selection. Leave production deployments, host configuration, middleware, credentials, Git history, remotes, hooks and scheduler definitions untouched. Do not commit, push, create a PR, merge, send notifications, or start background services. The deterministic controller handles configured verification and GitHub delivery after the editing phase.

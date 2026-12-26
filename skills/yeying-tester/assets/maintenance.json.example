@@ -32,6 +32,7 @@
     "failure_projects_per_run": 1,
     "agent_seconds": 900,
     "cycle_seconds": 3600,
+    "verification_wait_seconds": 600,
     "retry_seconds": 21600,
     "coverage_interval_seconds": 604800,
     "pr_recheck_seconds": 86400,
