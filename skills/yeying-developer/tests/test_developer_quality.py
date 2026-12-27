@@ -38,7 +38,8 @@ class DeveloperQualityTests(unittest.TestCase):
 
     def test_solution_rejects_uncovered_acceptance_criterion(self):
         payload = {
-            "summary": "x", "options": ["A", "B"], "comparison": ["A is safer", "B is faster"],
+            "summary": "x", "options": ["A", "B"],
+            "comparison": [{"option": "A", "reason": "safer"}, {"option": "B", "reason": "faster"}],
             "recommendation": "A", "acceptance_criteria": ["must work"],
             "test_plan": [{"id": "T", "kind": "unit", "acceptance_criteria": ["AC-999"],
                            "command": "test", "expected": "pass"}],
@@ -46,6 +47,17 @@ class DeveloperQualityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(developer_quality.QualityError):
                 developer_quality.validate_solution(developer_quality.read_object(self.write(directory, payload)))
+
+    def test_solution_requires_each_option_in_comparison_once(self):
+        payload = {
+            "summary": "x", "options": ["A", "B"],
+            "comparison": [{"option": "A", "reason": "safer"}, {"option": "A", "reason": "repeated"}],
+            "recommendation": "A", "acceptance_criteria": ["must work"],
+            "test_plan": [{"id": "T", "kind": "unit", "acceptance_criteria": ["AC-001"],
+                           "command": "test", "expected": "pass"}],
+        }
+        with self.assertRaises(developer_quality.QualityError):
+            developer_quality.validate_solution(payload)
 
     def test_verification_rejects_passed_with_failed_result(self):
         payload = {
