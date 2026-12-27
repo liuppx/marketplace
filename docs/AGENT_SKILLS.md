@@ -79,6 +79,7 @@ yeying-<scope>
 | `yeying-project` | 通过 Project 标准 API 管理研发任务生命周期、文档收口、摘要归档并同步文件柜文档 |
 | `yeying-warehouse` | 按统一契约推进 Warehouse Tool 化、MCP 接入和 Agent 编排 |
 | `yeying-github` | 为个人 `main` 到社区 `upstream/main` 的 PR 采集发布前审查证据、读取反馈与 CI 状态，并按既有配置发布和管理 PR |
+| [`yeying-router`](../skills/yeying-router/README_CN.md) | 手动或定期核验供应商模型目录，生成增量快照和版本化 migration，测试通过后用 `yeying-github` 提交 PR |
 
 GitHub 发布前审查、PR 反馈跟踪、状态语义和开源参考见 [GitHub 审查与 PR 反馈方案](GITHUB_REVIEW_PROPOSAL.md)。具体命令以 [yeying-github 使用说明](../skills/yeying-github/README_CN.md) 为准。
 
