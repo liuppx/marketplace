@@ -83,6 +83,100 @@ class ResultValidationTests(unittest.TestCase):
         value.update(search_queries=[], scanned_providers=[], blockers=["MCP unavailable"])
         self.assertEqual(CATALOG_CYCLE.validate_agent_result(value, dry_run=True, inventory={"openai"}), value)
 
+    def test_out_of_scope_provider_is_rejected_even_if_fully_evidenced(self):
+        value = result()
+        value["scanned_providers"].append("other")
+        value["sources"] = [{"provider_id": provider, "url": "https://provider.example/models",
+                             "checked_at": "2026-12-27T01:00:00Z", "claim": "catalog"}
+                            for provider in value["scanned_providers"]]
+        with self.assertRaisesRegex(CATALOG_CYCLE.CycleError, "outside"):
+            CATALOG_CYCLE.validate_agent_result(value, dry_run=False, inventory={"openai"}, strict_scope=True)
+
+
+class RotationTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.config = {"provider_rotation": "weekly", "state_dir": directory.name}
+        self.state = Path(directory.name) / "provider-week.json"
+        self.inventory = {f"p{i}": i * 3 for i in range(22)}
+
+    def plan(self, when, persist=False):
+        return CATALOG_CYCLE.provider_plan(self.config, self.inventory, when, persist=persist)
+
+    def test_default_preserves_full_catalog(self):
+        self.config.pop("provider_rotation")
+        self.assertEqual(self.plan("2026-12-27T15:00:00Z", True),
+                         {"mode": "all", "selected": sorted(self.inventory)})
+        self.assertFalse(self.state.exists())
+
+    def test_every_provider_once_group_sizes_differ_by_at_most_one(self):
+        for size in range(1, 80):
+            inventory = {f"p{i}": i // 2 for i in range(size)}
+            groups = CATALOG_CYCLE.weekly_groups(inventory)
+            self.assertEqual(groups, CATALOG_CYCLE.weekly_groups(dict(reversed(list(inventory.items())))))
+            self.assertEqual(len(groups), 7)
+            self.assertCountEqual([p for group in groups.values() for p in group], inventory.keys())
+            sizes = [len(group) for group in groups.values()]
+            self.assertLessEqual(max(sizes) - min(sizes), 1)
+        groups = self.plan("2026-12-27T15:00:00Z")["groups"]
+        self.assertEqual(sorted(map(len, groups.values())), [3] * 6 + [4])
+        self.assertEqual({ids[0] for ids in groups.values()}, {f"p{i}" for i in range(15, 22)})
+
+    def test_shanghai_week_boundary_and_dry_run(self):
+        sunday = self.plan("2026-12-27T15:59:59Z")
+        monday = self.plan("2026-12-27T16:00:00Z")
+        self.assertEqual((sunday["week_start"], sunday["weekday"]), ("2026-12-21", "sun"))
+        self.assertEqual((monday["week_start"], monday["weekday"]), ("2026-12-28", "mon"))
+        self.assertEqual(monday["selected"], monday["groups"]["mon"])
+        self.assertFalse(self.state.exists())
+
+    def test_same_week_retries_stable_new_inventory_next_monday(self):
+        first = self.plan("2026-12-28T15:00:00Z", True)
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o600)
+        self.inventory.update(p0=500, new=900)
+        self.assertEqual(self.plan("2026-12-28T15:30:00Z", True)["selected"], first["selected"])
+        self.inventory.pop("p10")
+        later = self.plan("2027-01-03T15:00:00Z", True)
+        self.assertEqual(later["groups"], first["groups"])
+        self.assertEqual(later["removed"], ["p10"])
+        self.assertEqual(later["deferred"], ["new"])
+        self.assertEqual(self.plan("2027-01-04T15:00:00Z", True)["selected"][0], "new")
+        with self.assertRaisesRegex(CATALOG_CYCLE.CycleError, "future"):
+            self.plan("2027-01-03T15:00:00Z", True)
+
+    def test_merged_model_counts_are_deduplicated(self):
+        root = self.state.parent
+        folder = root / CATALOG_CYCLE.MODEL_DIR
+        folder.mkdir(parents=True)
+        (folder / "provider_migration_snapshot.go").write_text(
+            "//go:embed provider_migration_snapshot.json\n//go:embed provider_extra.json\n")
+        for name, models in (("provider_migration_snapshot", ["base"]), ("provider_extra", ["base", "new"])):
+            (folder / (name + ".json")).write_text(json.dumps(
+                [{"Provider": "Example", "ModelDetails": [{"model": model} for model in models]}]))
+        self.assertEqual(CATALOG_CYCLE.provider_inventory(root), {"example": 2})
+
+    def test_only_one_new_literal_upsert_for_changed_providers(self):
+        version = "202612270100_refresh_catalog"
+        previous = "func mainVersionedMigrations() []versionedMigration {\n\treturn []versionedMigration{"
+        end = "\n\t}\n}\n\nfunc runMainVersionedMigrations(db *gorm.DB) error {"
+        entry = """
+        {
+            Version:     "202612270100_refresh_catalog",
+            Description: "official model updates",
+            Up: func(tx *gorm.DB) error {
+                return upsertProviderMigrationProvidersWithDB(tx, "openai", "xai")
+            },
+        },"""
+        def verify(changes):
+            CATALOG_CYCLE.check_weekly_migration(previous + end, previous + changes + end, version, {"openai", "xai"})
+
+        verify(entry)
+        for change in (entry.replace("xai", "other"), entry + entry, entry.replace("return ", "sideEffect()\nreturn "),
+                       entry.replace('"openai", "xai"', 'allProviderMigrationCatalogProviders...')):
+            with self.assertRaises(CATALOG_CYCLE.CycleError):
+                verify(change)
+
 
 class ConfigTests(unittest.TestCase):
     def test_requires_owner_only_config(self):
@@ -128,6 +222,34 @@ class ConfigTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    def test_fetch_retry_is_limited_to_remote_reads(self):
+        with mock.patch.object(CATALOG_CYCLE, "git", side_effect=[CATALOG_CYCLE.CycleError("timeout"), ""]) as git, \
+                mock.patch.object(CATALOG_CYCLE.time, "sleep"):
+            CATALOG_CYCLE.fetch_main(Path("/repo"), "upstream")
+        self.assertEqual(git.call_count, 2)
+        self.assertEqual(git.call_args_list[0], git.call_args_list[1])
+        self.assertEqual(git.call_args.args[1], "fetch")
+        with mock.patch.object(CATALOG_CYCLE, "git", side_effect=CATALOG_CYCLE.CycleError("timeout")) as git, \
+                mock.patch.object(CATALOG_CYCLE.time, "sleep"), self.assertRaisesRegex(CATALOG_CYCLE.CycleError, "origin/main"):
+            CATALOG_CYCLE.fetch_main(Path("/repo"), "origin")
+        self.assertEqual(git.call_count, 3)
+
+    def test_model_verification_uses_offline_hosts_and_no_host_network(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(CATALOG_CYCLE.shutil, "which", return_value="/usr/bin/bwrap"), \
+                mock.patch.object(CATALOG_CYCLE, "run_capture", return_value="/gomodcache"), \
+                mock.patch.object(subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            CATALOG_CYCLE.check_models(Path("/checkout"), Path(directory), {"tests": []})
+        command = run.call_args.args[0]
+        self.assertIn("--unshare-all", command)
+        self.assertNotIn("--share-net", command)
+        host_path = command.index("/etc/hosts")
+        self.assertEqual(command[host_path - 2], "--ro-bind")
+        fixture = Path(command[host_path - 1])
+        self.assertEqual(fixture, SCRIPT.resolve().parents[1] / "assets/offline-test.hosts")
+        self.assertIn("192.0.2.1 api.deepseek.com", fixture.read_text())
+        self.assertEqual(command[-3:], ["go", "test", "./internal/admin/model"])
+
     def test_prunes_run_receipts_to_configured_limit(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
@@ -191,6 +313,7 @@ if sys.argv[1:] == ["mcp", "list", "--json"]:
     print(json.dumps([{"name":"search", "enabled":True}]))
     sys.exit()
 assert sys.argv[1:4] == ["--ask-for-approval", "never", "exec"]
+assert sys.argv[sys.argv.index("--disable")+1] == "multi_agent" and "--no-subagents" not in sys.argv
 assert sys.argv[sys.argv.index("--sandbox")+1] == "read-only" and "--add-dir" not in sys.argv
 assert "YEYING_GITHUB_CONFIG" not in os.environ
 assert Path.cwd() != Path.home() / "code/router-catalog"
@@ -235,6 +358,30 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
         self.assertFalse((self.repo / "untracked.json").exists())
         self.assertFalse(list(self.state.rglob(".git")))
 
+    def test_invalid_rotation_is_rejected(self):
+        config = json.loads(self.config.read_text())
+        config["provider_rotation"] = "daily"
+        self.config.write_text(json.dumps(config))
+        with self.assertRaisesRegex(CATALOG_CYCLE.CycleError, "provider_rotation"):
+            CATALOG_CYCLE.load_config(self.config)
+
+    def test_weekly_preview_and_empty_day_do_not_run_model_or_pin_state(self):
+        config = json.loads(self.config.read_text())
+        config["provider_rotation"] = "weekly"
+        self.config.write_text(json.dumps(config))
+        plan = json.loads(self.invoke(sys.executable, self.controller, "plan"))
+        self.assertFalse(self.state.exists())
+        self.assertEqual(plan["groups"]["mon"], ["openai"])
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(CATALOG_CYCLE, "utc_now", return_value="2026-12-27T15:00:00Z"), \
+                mock.patch.object(CATALOG_CYCLE, "run_codex") as model:
+            self.assertEqual(CATALOG_CYCLE.execute_cycle(CATALOG_CYCLE.load_config(self.config), dry_run=True), 0)
+            model.assert_not_called()
+        latest = json.loads((self.state / "latest.json").read_text())
+        self.assertEqual(latest["outcome"], "skipped")
+        self.assertEqual(latest["provider_plan"]["selected"], [])
+        self.assertFalse((self.state / "provider-week.json").exists())
+
     def test_scheduler_and_manual_runs_share_the_lock(self):
         self.state.mkdir(mode=0o700, parents=True)
         with (self.state / "catalog-cycle.lock").open("w") as lock:
@@ -274,6 +421,12 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
         with self.assertRaisesRegex(CATALOG_CYCLE.CycleError, "only catalog"):
             CATALOG_CYCLE.stage_catalog(work, self.base, version)
 
+    def test_weekly_snapshot_must_match_reviewed_ids(self):
+        work = self.candidate()
+        with self.assertRaisesRegex(CATALOG_CYCLE.CycleError, "Snapshot provider"):
+            CATALOG_CYCLE.stage_catalog(work, self.base, "202612271000_refresh_test_catalog",
+                                        weekly_providers={"another"})
+
     def test_failed_verification_stops_before_commit_or_delivery(self):
         work = self.candidate()
         receipt = {"start_sha": self.base, "result": {"migration_version": "202612271000_refresh_test_catalog",
@@ -283,6 +436,7 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
                 CATALOG_CYCLE.publish({"router_repo": str(work)}, self.home, receipt)
         self.assertEqual(CATALOG_CYCLE.git(work, "rev-parse", "HEAD"), self.base)
         self.assertNotIn("delivery_attempted", receipt)
+        self.assertIn("provider_catalog_refresh_20261227.json", (self.home / "candidate.patch").read_text())
 
     def test_controller_commits_and_checks_published_head_in_disposable_clone(self):
         work = self.candidate()

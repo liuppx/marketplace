@@ -43,6 +43,7 @@ Edit `~/.config/yeying/router/catalog.json` (mode `0600`). Each invocation reads
 | --- | --- |
 | `schema_version` | Required value `1` |
 | `router_repo` | Dedicated clean `main` checkout with contributor `origin` and community `upstream` |
+| `provider_rotation` | Defaults to `all` for the entire catalog. Use `weekly` for one group per Shanghai calendar day |
 | `state_dir`, `lock_file` | Private receipts and nonblocking lock outside the checkout. Use directories with mode `0700` |
 | `codex_command`, `codex_home` | Check the executable with `command -v codex`. Private `CODEX_HOME` with mode `0700` contains both Skills, authentication and MCP settings |
 | `search_mcp_server` | Replace the placeholder with an enabled MCP search server. Search the provider domains and provide a tool for reading original pages |
@@ -60,6 +61,7 @@ Follow the installed [yeying-github configuration guide](../yeying-github/refere
 ```bash
 cd ~/.codex/skills/yeying-router
 python3 scripts/catalog_cycle.py doctor
+python3 scripts/catalog_cycle.py plan
 bash scripts/catalog-scheduled.sh --dry-run
 python3 scripts/catalog_cycle.py status
 ```
@@ -75,15 +77,21 @@ python3 scripts/catalog_cycle.py status
 
 The wrapper runs `python3 scripts/catalog_cycle.py --config ~/.config/yeying/router/catalog.json run`. Verified changes produce an incremental snapshot, unique idempotent migration, tests and a verification record. Delivery through `yeying-github` follows `go test ./internal/admin/model` and PR preflight. No change produces no empty PR. The workflow never merges, migrates production or edits manual channel switches, prices, endpoints or group routes.
 
+### Weekly coverage
+
+Set `"provider_rotation": "weekly"` in the private config. The `plan` command previews all seven groups and today's `selected` IDs without invoking Codex. Each provider appears once. Daily provider counts differ by at most one. The allocator distributes larger model catalogs first. For 22 providers, one day has four providers and the other six have three each.
+
+Selection uses the start date in Asia/Shanghai, including for runs that cross midnight. The first live run in a Monday-to-Sunday week records the refreshed inventory in `state_dir/provider-week.json`. Retries use the same group. Additions appear in `deferred` until next week. Preview and rehearsal use local main and never create a weekly assignment. Missing assigned providers or evidence stop delivery. A daily `no_change` applies only to that group. Check the week's live receipts to establish actual coverage. Skipped or failed days do not count as completed.
+
 ### Daily scheduling
 
-Use the account's **user crontab** via `crontab -e`. Adjust the example 03:00 Shanghai time and tool paths. If cron lacks `CRON_TZ` support, convert to host time. Include Go, Node, Codex and MCP executables in the non-interactive path.
+Use the account's **user crontab** via `crontab -e`. Adjust the example 23:00 Shanghai time and tool paths. If cron lacks `CRON_TZ` support, convert to host time. Include Go, Node, Codex and MCP executables in the non-interactive path.
 
 ```cron
 SHELL=/bin/bash
 PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
 CRON_TZ=Asia/Shanghai
-0 3 * * * umask 077 && bash "$HOME/.codex/skills/yeying-router/scripts/catalog-scheduled.sh" >> "$HOME/.local/state/yeying/router-catalog/scheduler.log" 2>&1
+0 23 * * * umask 077 && bash "$HOME/.codex/skills/yeying-router/scripts/catalog-scheduled.sh" >> "$HOME/.local/state/yeying/router-catalog/scheduler.log" 2>&1
 ```
 
 Use one host and one entry per fork. The controller lock skips overlapping scheduled and manual runs. Inspect `crontab -l`, then check `scheduler.log`, `status` and the receipt after the first scheduled run. Rotate the scheduler log separately. Remove only that entry to stop recurrence. See [server operations](references/server-runbook.md) for recovery and custom paths.

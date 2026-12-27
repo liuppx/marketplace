@@ -43,6 +43,7 @@ git -C ~/code/router-catalog var GIT_AUTHOR_IDENT
 | --- | --- |
 | `schema_version` | 必填，当前为 `1` |
 | `router_repo` | 专用仓库根目录，要求干净的 `main`、个人 `origin` 和社区 `upstream` |
+| `provider_rotation` | 默认 `all`，每次核验全部供应商。设为 `weekly` 后，每次仅核验上海时间当天的一组 |
 | `state_dir`、`lock_file` | 仓库外的私有回执目录和非阻塞锁。目录权限为 `0700` |
 | `codex_command`、`codex_home` | 用 `command -v codex` 确认实际执行路径。私有 `CODEX_HOME` 目录权限为 `0700`，包含两个 Skill、模型认证和 MCP 设置 |
 | `search_mcp_server` | 改为该账号已启用的搜索 MCP 服务名。搜索网关须能检索官方域名，还需要可读取原文的工具 |
@@ -62,6 +63,7 @@ git -C ~/code/router-catalog var GIT_AUTHOR_IDENT
 ```bash
 cd ~/.codex/skills/yeying-router
 python3 scripts/catalog_cycle.py doctor
+python3 scripts/catalog_cycle.py plan
 bash scripts/catalog-scheduled.sh --dry-run
 python3 scripts/catalog_cycle.py status
 ```
@@ -77,15 +79,21 @@ python3 scripts/catalog_cycle.py status
 
 这等价于直接执行 `python3 scripts/catalog_cycle.py --config ~/.config/yeying/router/catalog.json run`。有确证变更时，生成增量 JSON、唯一且幂等的 migration、测试和核验记录。通过 `go test ./internal/admin/model` 和发布预检后，用 `yeying-github` 从个人 `main` 向社区 `main` 交付 PR。无变化时不创建空 PR。不合并、不执行生产迁移，不修改人工维护的渠道价格、启停、端点和分组路由。
 
+### 每周覆盖一次
+
+在私有配置中加入 `"provider_rotation": "weekly"`。用 `plan` 查看周一到周日的分组和当天的 `selected`，无需调用模型。每家供应商每周只分配一天，每天的家数最多相差一家，同等条件下优先分散模型较多的供应商。以 22 家为例，一天核验 4 家，其余六天各 3 家。
+
+以启动时的上海日期选组，跨午夜不换组。每周首次正式执行从更新后的目录确定本周分组，写入 `state_dir/provider-week.json`。周内重试沿用原组，新增供应商列入 `deferred`，下周纳入。预览与演练使用本地目录，不会提前固定分组。当日供应商已移除或缺少证据时停止交付。当天的 `no_change` 仅代表当组，核对整周覆盖时要检查七天的正式回执，漏跑或失败不算完成。
+
 ### 配置定时执行
 
-以下是运行账号的 **用户 crontab** 示例，使用 `crontab -e` 添加，不带用户名列。示例为上海时间每天 03:00，请按主机窗口调整。确认 cron 支持 `CRON_TZ`，否则按主机时区换算。把实际的 Go、Node、Codex 和 MCP 工具目录加入 `PATH`。
+以下是运行账号的 **用户 crontab** 示例，使用 `crontab -e` 添加，不带用户名列。示例为上海时间每天 23:00，请按主机窗口调整。确认 cron 支持 `CRON_TZ`，否则按主机时区换算。把实际的 Go、Node、Codex 和 MCP 工具目录加入 `PATH`。
 
 ```cron
 SHELL=/bin/bash
 PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
 CRON_TZ=Asia/Shanghai
-0 3 * * * umask 077 && bash "$HOME/.codex/skills/yeying-router/scripts/catalog-scheduled.sh" >> "$HOME/.local/state/yeying/router-catalog/scheduler.log" 2>&1
+0 23 * * * umask 077 && bash "$HOME/.codex/skills/yeying-router/scripts/catalog-scheduled.sh" >> "$HOME/.local/state/yeying/router-catalog/scheduler.log" 2>&1
 ```
 
 只在一台主机为同一个 Fork 配置一条任务。控制器的文件锁覆盖手工和定时调用，重叠运行会跳过。用 `crontab -l` 确认条目，首次触发后检查 `scheduler.log`、`status` 和本次回执。为调度日志单独配置轮转。停用时在 `crontab -e` 中删除这一行即可。故障处理及自定义路径见[服务器手册](references/server-runbook.md)。

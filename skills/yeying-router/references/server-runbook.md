@@ -39,15 +39,18 @@ Run these from any directory. The optional first wrapper argument is a private J
 skill="$HOME/.codex/skills/yeying-router"
 config="$HOME/.config/yeying/router/catalog.json"
 python3 "$skill/scripts/catalog_cycle.py" --config "$config" doctor
+python3 "$skill/scripts/catalog_cycle.py" --config "$config" plan
 bash "$skill/scripts/catalog-scheduled.sh" "$config" --dry-run
 python3 "$skill/scripts/catalog_cycle.py" --config "$config" status
 ```
 
 Rehearsal invokes the model in read-only mode against a temporary clone of local `main`. It writes private receipts without fetching, committing or calling GitHub delivery. Confirm the configured checkout represents the intended local catalog.
 
+In [weekly mode](../README.md#weekly-coverage), inspect `provider_plan.selected` against the receipt's scanned IDs and sources. A week is complete only when successful live receipts cover all seven assignments. A group with no providers skips the model and writes a `skipped` receipt. Review any `removed` or `deferred` IDs. Weekly delivery requires the new snapshot and the single appended main migration to match the reported changed providers. Use a direct `upsertProviderMigrationProvidersWithDB` call with literal IDs. Leave the previous migrations intact.
+
 For an authorized live run execute `bash "$skill/scripts/catalog-scheduled.sh" "$config"`. The equivalent direct entry is `python3 "$skill/scripts/catalog_cycle.py" --config "$config" run`. It refreshes both remotes in an independent clone, fast-forwards to the contributor's current `origin/main` and prepares at most one candidate. The original checkout and its refs stay intact. Set Git identity at account level so the temporary clone inherits it.
 
-The controller checks changed paths and test receipts, then runs `go test ./internal/admin/model` in bubblewrap with loopback, a read-only repository, an offline module cache and temporary build storage. The test timeout is 600 seconds in addition to the configured Codex limit. Keep the service account's Go cache current with `go mod download` in a reviewed checkout when dependencies change. Ensure there is enough temporary storage for a clean build.
+The controller checks changed paths and test receipts, then runs `go test ./internal/admin/model` in bubblewrap with loopback, a read-only repository, an offline module cache and temporary build storage. The [test hosts fixture](../assets/offline-test.hosts) resolves the mocked DeepSeek request inside the test namespace only. The test timeout is 600 seconds in addition to the configured Codex limit. Keep the service account's Go cache current with `go mod download` in a reviewed checkout when dependencies change. Ensure there is enough temporary storage for a clean build.
 
 Only the controller commits and runs `yeying-github` preflight, API preview, delivery and PR status verification. The API can recreate the commit. Check the tested tree and the final fork/PR head. An open or draft PR remains subject to maintainer review and CI. Never merge, release Router or run a production migration from the scheduled job.
 
@@ -59,10 +62,10 @@ Under `state_dir`, `latest.json` summarizes the last finished run. Each `runs/<r
 | --- | --- | --- |
 | 0 | `no_change` or rehearsal `candidate_found` | Review source coverage. No PR was published |
 | 0 | `pr_ready` | Inspect the PR URL, recorded head, tests and CI |
-| 0 | `skipped` | An invocation holds the same lock. The prior status stays intact |
+| 0 | `skipped` | A lock conflict preserves prior status. An empty group writes a new receipt with no model invocation |
 | 2 | `blocked` or configuration error | Resolve the blocker or fix the config path and permissions. Early errors may precede receipt creation |
 | 1 | `failed` | Inspect the private receipt and logs before retrying |
 
-A failed cycle discards the temporary checkout. If `delivery_attempted` is true, check the fork and any existing PR first. A push may have succeeded before an API or status check failed. Reconcile that commit through `yeying-github` before scheduling another delivery. Do not reset the contributor branch or create a duplicate migration.
+A failed cycle discards the temporary checkout. After scope checks, the run directory retains `candidate.patch` for review even if tests or GitHub fail. Git fetches get up to three attempts. If `delivery_attempted` is true, check the fork and any existing PR first. A push may have succeeded before an API or status check failed. Reconcile that commit through `yeying-github` before scheduling another delivery. Do not reset the contributor branch or create a duplicate migration.
 
 To suspend recurrence, remove the single entry using the service account's `crontab -e`. This preserves state, the current invocation and any PR. After changing the installation, run `python3 -m unittest discover -s tests -v` from the Skill directory, repeat the rehearsal and inspect the first scheduled receipt.
