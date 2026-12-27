@@ -53,6 +53,7 @@ python3 ../yeying-project/scripts/project_api.py execution-review --task-id 123 
 Without a task ID, inspect the workbench and task list. Select one explicitly when multiple tasks are eligible.
 
 ```bash
+python3 ../yeying-project/scripts/project_api.py projects
 python3 ../yeying-project/scripts/project_api.py execution-inbox --project-id 8 --filter auto
 python3 ../yeying-project/scripts/project_api.py tasks --project-id 8 --page 1 --pagesize 50
 ```

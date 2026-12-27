@@ -83,15 +83,17 @@ def validate_solution(value: dict[str, Any]) -> dict[str, Any]:
             raise QualityError(f"duplicate solution option: {option_name}")
         option_names.add(option_name)
     comparison_names: set[str] = set()
+    comparison_count = 0
     for index, item in enumerate(comparison):
         if isinstance(item, str):
             text(item, f"comparison[{index}]")
         elif isinstance(item, dict):
+            comparison_count += 1
             comparison_names.add(text(item.get("option") or item.get("name"), f"comparison[{index}].option"))
             text(item.get("reason") or item.get("tradeoffs"), f"comparison[{index}].reason")
         else:
             raise QualityError(f"comparison[{index}] must be a string or object")
-    if comparison_names and comparison_names != option_names:
+    if comparison_names and (comparison_names != option_names or comparison_count != len(option_names)):
         raise QualityError("comparison entries must name every option exactly once")
     accepted = criterion_ids(criteria)
     covered: set[str] = set()

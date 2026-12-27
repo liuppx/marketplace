@@ -14,6 +14,7 @@ python3 ../yeying-project/scripts/project_api.py execution-review --task-id 123 
 When no task ID is provided, inspect the workbench first.
 
 ```bash
+python3 ../yeying-project/scripts/project_api.py projects
 python3 ../yeying-project/scripts/project_api.py execution-inbox --project-id 8 --filter auto
 python3 ../yeying-project/scripts/project_api.py tasks --project-id 8 --page 1 --pagesize 50
 ```
