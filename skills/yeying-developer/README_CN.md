@@ -59,6 +59,8 @@ python3 ../yeying-project/scripts/project_api.py execution-inbox --project-id 8 
 python3 ../yeying-project/scripts/project_api.py tasks --project-id 8 --page 1 --pagesize 50
 ```
 
+执行到某个真实工作状态后，使用当前 `task` 返回的精确 `flow-item-id` 更新 Project 工作流。不得猜测 ID，也不能把本地生命周期阶段当成 Project 状态。自动化任务按执行协议更新。
+
 ### 绑定任务和执行归档
 
 ```bash
@@ -108,7 +110,7 @@ python3 ../yeying-project/scripts/project_lifecycle.py record \
 
 ### 验证
 
-为每个真实执行的命令保存命令、环境、开始和完成时间、退出码、报告位置以及对应验收标准。示例
+先在规定的 `main` 上生成最终本地 commit，再在该已提交的准确 checkout 上运行所有必需测试。每个命令保存环境、时间、退出码、报告位置、仓库完整 SHA 和对应验收标准。源码变动后产生新 commit，并重新运行受影响的测试。示例
 
 ```bash
 python3 skills/yeying-developer/scripts/developer_quality.py verification --file /tmp/verification.json
@@ -160,6 +162,8 @@ Project、GitHub 和 Tester 配置必须保存在仓库外并限制为当前用�
 运行依赖包括 Python 3.9 或更新版本、Git、产品仓库的既有测试工具，以及需要 E2E 时的共享 Tester 环境。执行器模型和客户端身份由宿主通过 `YEYING_AGENT_*` 环境变量或命令参数提供，不由 Skill 推测。
 
 本地质量检查器只读取 JSON 并输出门禁结果，不访问网络，不修改 Project，不提交 Git，也不创建 PR。
+
+检查器验证证据的结构、验收标准覆盖、退出码一致性以及 PR 和已验证 SHA 是否相同。它不会实际执行测试，也不会证明提交、时间和测试报告真实存在。执行者仍必须亲自运行命令，并检查报告与 checkout。
 
 ## 阻塞和恢复
 

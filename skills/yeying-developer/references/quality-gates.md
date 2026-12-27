@@ -16,6 +16,8 @@ The Developer workflow combines established open-source engineering practices wi
 | Audit | Execution archive manifest, hashes, completeness and lifecycle link | Missing or unpublished archive |
 | Completion | Project acceptance and required evidence | PR still blocked, required review absent, or completion decision absent |
 
+Use the exact `flow-item-id` values returned by a fresh Project task read for status updates. A local lifecycle stage is not a Project workflow transition. For automation-managed tasks, use the current server execution protocol and permissions.
+
 ## Design quality
 
 A solution must state what is observable from a user, API, operator, or stored-data boundary. Avoid acceptance criteria such as “code is improved” or “the command succeeds”. Include compatibility, migration, security, operational, and rollback effects when the change touches them.
@@ -30,7 +32,7 @@ Use systematic debugging for failures. Compare the failing evidence with a known
 
 ## Verification quality
 
-Fresh evidence means it was generated after the final source changes in the reviewed checkout. Capture the product commit, Tester commit when used, environment, command, suite, case IDs, start and finish times, exit code, report path, and cleanup result.
+Fresh evidence means it was generated after the final source changes in the reviewed checkout. Capture the product commit, Tester commit when used, environment, command, suite, case IDs, start and finish times, exit code, report path, and cleanup result. Run verification against committed source and record the complete tested SHA for each repository. A delivered SHA must match its verification SHA.
 
 A unit or integration test cannot be labeled E2E. A stale full-suite result cannot prove the current PR. A skipped case, blocked dependency, flaky result, or cleanup failure remains visible and prevents a passing verification record unless the approved acceptance criteria explicitly mark that check as not applicable with a reason.
 
@@ -41,6 +43,8 @@ Inspect the full `upstream/main...HEAD` comparison. Check generated files, depen
 ## Sources and attribution
 
 The following open-source methods were reviewed for this workflow. No source code or private prompt is copied.
+
+The bundled JSON helper validates evidence shape, criterion mapping, result consistency, and commit/PR fields. It does not execute tests or authenticate that user-supplied commands, timestamps, report paths, or SHAs are true. The Developer must run the recorded commands in the named checkout and inspect their actual reports before recording verification. The checker output is a consistency check, not a passing test result.
 
 | Method | License and reference | Adaptation |
 | --- | --- | --- |

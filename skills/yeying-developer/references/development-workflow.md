@@ -20,6 +20,8 @@ python3 ../yeying-project/scripts/project_api.py tasks --project-id 8 --page 1 -
 
 Select a task only when its repository, owner, scope, and next action are clear. An item in `ready` or `running` does not prove that its solution is approved. A task with a changed revision, pause, reassignment, or missing permission must be reread before any write.
 
+The Project task response includes the current flow items. Use `project_api.py status --task-id <id> --flow-item-id <id>` only with an exact flow-item ID from that response and only when the corresponding work transition actually occurred. Record meaningful transitions such as approved implementation starting, a concrete blocker, or required evidence reaching acceptance. Never guess a flow-item ID, use `--completed` to stand in for PR creation, or infer Project status from the local lifecycle stage. Automation-managed tasks use their server execution protocol and current permissions.
+
 ## Binding and archive
 
 Bind the product checkout before writing local evidence.
@@ -108,6 +110,8 @@ Use the configured `tester` checkout for E2E and user journeys. Read its product
 
 Before verification, record a documentation closeout. Include affected `docs` and `books/yeying` paths, whether each was updated, why no change was needed when applicable, and cross-project impact.
 
+Create the final local commit on the repository's required `main` branch using only task-owned files, then run the required checks against that exact committed checkout. If a fix changes source after a check, create the next task-owned commit and rerun affected checks. This lets verification evidence name the exact tested commit while Project still records verification before external PR delivery.
+
 ## Verification evidence
 
 Store one private verification JSON document with the commands and results. Every command needs one result with an exit code. A passed result has exit code zero. A required skipped, blocked, failed, or flaky result prevents `passed=true`.
@@ -117,12 +121,13 @@ Store one private verification JSON document with the commands and results. Ever
   "passed": true,
   "fresh_at": "2026-12-27T14:00:00Z",
   "environment": "local isolated service fixture",
+  "source_revisions": {"yeying-community/example": "40-character-tested-commit-sha"},
   "acceptance_criteria": ["AC-001"],
   "commands": [
     {"id": "TEST-001", "argv": ["./scripts/test.sh", "--suite", "unit"]}
   ],
   "results": [
-    {"id": "TEST-001", "status": "passed", "exit_code": 0, "summary": "..."}
+    {"id": "TEST-001", "status": "passed", "exit_code": 0, "acceptance_criteria": ["AC-001"], "summary": "..."}
   ],
   "failures": [],
   "skipped": []
@@ -142,7 +147,25 @@ python3 ../yeying-project/scripts/project_lifecycle.py record \
 
 Run `yeying-github` preflight against the complete `upstream/main...HEAD` range. Review the full diff, security impact, compatibility, documentation, tests, and generated files before publication. Use its configured delivery wrapper for the commit and PR. Do not merge the PR.
 
-Record the exact published SHA and URL. A delivery record for each affected repository is required.
+Record the exact published SHA and URL plus observed PR state, CI state, and review state. The verified commit SHA must equal the delivered SHA for that repository. A delivery record for each affected repository is required.
+
+The Project record for one repository can use this shape
+
+```json
+{
+  "repository": "yeying-community/example",
+  "branch": "main",
+  "commit_sha": "40-character-published-commit-sha",
+  "verification_commit_sha": "the-same-tested-commit-sha",
+  "url": "https://github.com/yeying-community/example/pull/123",
+  "number": 123,
+  "state": "open",
+  "ci_status": "pending",
+  "review_status": "pending"
+}
+```
+
+For a product plus Tester change, record each repository separately. Include the Tester SHA in the verification record for the E2E evidence. Do not mark an open PR, pending CI, or pending review as complete.
 
 ```bash
 python3 scripts/developer_quality.py pr --file /tmp/pull-request.json

@@ -50,9 +50,11 @@ class DeveloperQualityTests(unittest.TestCase):
     def test_verification_rejects_passed_with_failed_result(self):
         payload = {
             "passed": True, "fresh_at": "2026-12-27T14:00:00Z", "environment": "isolated",
+            "source_revisions": {"yeying-community/example": "a" * 40},
             "acceptance_criteria": ["AC-001"],
             "commands": [{"id": "T", "argv": ["./scripts/test.sh"]}],
-            "results": [{"id": "T", "status": "failed", "exit_code": 1}],
+            "results": [{"id": "T", "status": "failed", "exit_code": 1,
+                          "acceptance_criteria": ["AC-001"]}],
         }
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(developer_quality.QualityError):
@@ -61,24 +63,66 @@ class DeveloperQualityTests(unittest.TestCase):
     def test_verification_accepts_complete_passing_results(self):
         payload = {
             "passed": True, "fresh_at": "2026-12-27T14:00:00Z", "environment": "isolated",
+            "source_revisions": {"yeying-community/example": "a" * 40},
             "acceptance_criteria": ["AC-001"],
             "commands": [{"id": "T", "argv": ["./scripts/test.sh"]}],
-            "results": [{"id": "T", "status": "passed", "exit_code": 0}],
+            "results": [{"id": "T", "status": "passed", "exit_code": 0,
+                          "acceptance_criteria": ["AC-001"]}],
         }
         self.assertTrue(developer_quality.validate_verification(payload)["passed"])
 
     def test_pr_requires_full_sha_main_and_github_url(self):
         payload = {
-            "repository": "liuppx/marketplace", "branch": "main",
-            "commit_sha": "a" * 40, "url": "https://github.com/yeying-community/marketplace/pull/32",
-            "number": 32,
+            "repository": "yeying-community/marketplace", "branch": "main",
+            "commit_sha": "a" * 40, "verification_commit_sha": "a" * 40,
+            "url": "https://github.com/yeying-community/marketplace/pull/32",
+            "number": 32, "state": "open", "ci_status": "pending", "review_status": "pending",
         }
         self.assertEqual(developer_quality.validate_pr(payload)["branch"], "main")
 
     def test_pr_rejects_short_sha_or_non_main_branch(self):
-        payload = {"repository": "x/y", "branch": "feature", "commit_sha": "abc", "url": "https://github.com/x/y/pull/1"}
+        payload = {"repository": "x/y", "branch": "feature", "commit_sha": "abc",
+                   "verification_commit_sha": "abc",
+                   "url": "https://github.com/x/y/pull/1", "state": "open",
+                   "ci_status": "pending", "review_status": "pending"}
         with self.assertRaises(developer_quality.QualityError):
             developer_quality.validate_pr(payload)
+
+    def test_pr_rejects_delivery_sha_that_was_not_verified(self):
+        payload = {
+            "repository": "yeying-community/example", "branch": "main",
+            "commit_sha": "b" * 40, "verification_commit_sha": "a" * 40,
+            "url": "https://github.com/yeying-community/example/pull/1", "number": 1,
+            "state": "open", "ci_status": "pending", "review_status": "pending",
+        }
+        with self.assertRaises(developer_quality.QualityError):
+            developer_quality.validate_pr(payload)
+
+    def test_verification_rejects_missing_result_and_duplicate_result(self):
+        base = {
+            "passed": True, "fresh_at": "2026-12-27T14:00:00Z", "environment": "isolated",
+            "source_revisions": {"yeying-community/example": "a" * 40},
+            "acceptance_criteria": ["AC-001"],
+            "commands": [{"id": "T1", "argv": ["test-one"]}, {"id": "T2", "argv": ["test-two"]}],
+            "results": [
+                {"id": "T1", "status": "passed", "exit_code": 0, "acceptance_criteria": ["AC-001"]},
+                {"id": "T1", "status": "passed", "exit_code": 0, "acceptance_criteria": ["AC-001"]},
+            ],
+        }
+        with self.assertRaises(developer_quality.QualityError):
+            developer_quality.validate_verification(base)
+
+    def test_verification_rejects_pass_without_test_criterion_mapping(self):
+        payload = {
+            "passed": True, "fresh_at": "2026-12-27T14:00:00Z", "environment": "isolated",
+            "source_revisions": {"yeying-community/example": "a" * 40},
+            "acceptance_criteria": ["AC-001", "AC-002"],
+            "commands": [{"id": "T", "argv": ["./scripts/test.sh"]}],
+            "results": [{"id": "T", "status": "passed", "exit_code": 0,
+                          "acceptance_criteria": ["AC-001"]}],
+        }
+        with self.assertRaises(developer_quality.QualityError):
+            developer_quality.validate_verification(payload)
 
 
 if __name__ == "__main__":

@@ -57,6 +57,8 @@ python3 ../yeying-project/scripts/project_api.py execution-inbox --project-id 8 
 python3 ../yeying-project/scripts/project_api.py tasks --project-id 8 --page 1 --pagesize 50
 ```
 
+After an actual work transition, update Project with an exact `flow-item-id` returned by a fresh `task` response. Never guess an ID or treat a local lifecycle stage as Project status. Automation-managed tasks use their execution protocol.
+
 ### Binding and archive
 
 ```bash
@@ -99,7 +101,7 @@ Inspect `docs` and `books/yeying` before verification. Update them when behavior
 
 ### Verification
 
-Save each command, environment, time window, exit code, report location, and acceptance-criterion link in a private verification record.
+Create the final local commit on the required `main` branch, then run all required checks against that exact committed checkout. Save the full source SHA for each affected repository along with each command, environment, time, exit code, report location, and acceptance-criterion link. If source changes after a check, create a new commit and rerun affected checks.
 
 ```bash
 python3 skills/yeying-developer/scripts/developer_quality.py verification --file /tmp/verification.json
@@ -150,7 +152,7 @@ Keep all three configurations outside Git with owner-only permissions. Never put
 
 Runtime dependencies are Python 3.9 or newer, Git, the product's existing test tools, and the shared Tester environment when E2E is required. The host supplies model and client identity through `YEYING_AGENT_*` variables or command arguments. The Skill never guesses them.
 
-The local quality helper reads JSON and prints gate results. It never contacts Project or GitHub and never changes Git.
+The local quality helper checks evidence shape, criterion coverage, exit-code consistency, and the match between delivered and verified SHA. It does not run tests or prove that the supplied commit, timestamp, command, or report is genuine. The implementer must run each command and inspect the real report and checkout. It never contacts Project or GitHub and never changes Git.
 
 ## Blocking and recovery
 
