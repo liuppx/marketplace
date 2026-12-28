@@ -242,7 +242,7 @@ Use this skill when a user asks to publish local repository code or `docs/` docu
 
 The first phase is deliberately one-way: the Git repository is the editing source and Project File Cabinet is the shared reading/publishing copy. Do not silently overwrite a document that may have been edited in Project.
 
-For YeYing community architecture documents, treat `/Users/liuxin2/Workspace/opensource/books/yeying` as the publication source. Use the source code, README files, routes, configuration, and `docs/` under the related `/Users/liuxin2/Workspace/opensource/*` projects as evidence when updating those documents. Publish only the reviewed documents from `books/yeying`; do not directly expose project source code or internal docs through the public file cabinet.
+For YeYing community architecture documents, use `$HOME/Workspace/opensource/books/yeying` as the publication source when the host uses the standard workspace layout. Treat `$HOME` as the current operator's home directory and adjust the workspace root when the host uses a different layout. Use source code, README files, routes, configuration, and `docs/` from the related `$HOME/Workspace/opensource/<project>` checkouts as evidence when updating those documents. Publish only the reviewed documents from `books/yeying`; do not directly expose project source code or internal docs through the public file cabinet.
 
 Workflow:
 
