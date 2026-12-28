@@ -115,6 +115,15 @@ cat events.jsonl | python3 scripts/project_execution_capture.py \
   --incomplete --missing "客户端未提供隐藏上下文" --publish
 ```
 
+成功报告后关联目标时，先重新读取 `execution-review`，确认 `review.next_step.action` 为 `link_target`，并把同一份响应中的 `review.report.run_id` 传给 `--reported-run-id`。Project 保存目标时会再次检查任务修订、最新报告和下一步建议。同一修订出现新运行或任务状态变化后，旧表单会被拒绝。遇到交付信息已变化的错误，应重新读取审核摘要并按当前目标处理。运行仍在进行时更新目标可以省略 `--reported-run-id`，继续使用原有任务修订校验。
+
+```bash
+python3 scripts/project_api.py execution-review --task-id 123
+python3 scripts/project_api.py execution-target \
+  --task-id 123 --revision 5 --head-sha "<current-commit-sha>" \
+  --pull-number 78 --reported-run-id 456
+```
+
 ### File cabinet management
 
 ```bash
