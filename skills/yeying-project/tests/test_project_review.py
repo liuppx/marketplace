@@ -209,6 +209,30 @@ class ProjectReviewTest(unittest.TestCase):
         self.assertIsNone(result["items"][0]["solution_review"]["queue"])
         self.assertNotIn("solution_counts", result)
 
+    def test_execution_history_is_one_project_request_and_keeps_only_compact_valid_waits(self):
+        args = ["execution-history", "--task-id", "12"]
+        raw = [{"id": 4, "kind": "solution", "action": "decision", "status": "approved", "revision": 6,
+                "reviewer_id": 7, "decided_by": 7, "actor_id": 7, "evidence": "已审核",
+                "created_at": "2027-01-01T12:00:00Z", "proposal_version": "a" * 16, "legacy": False,
+                "proposal_snapshot": {"document": "private-value", "sha256": "private-value"},
+                "wait": {"phase": "review", "from_id": 2, "seconds": 93, "raw": "private-value"} }]
+        request, result = self.invoke(args, raw)
+        request.assert_called_once_with({}, "GET", "/api/project/gates/history", {"task_id": 12}, profile="project")
+        self.assertEqual(result["task_id"], 12)
+        self.assertEqual(result["items"][0]["wait"], {"phase": "review", "from_id": 2, "seconds": 93})
+        self.assertNotIn("proposal_snapshot", result["items"][0])
+        self.assertNotIn("private-value", json.dumps(result, ensure_ascii=False))
+        for change in ({"kind": "task"}, {"revision": True}, {"action": "pending"}):
+            request, _ = self.invoke(args, [{**raw[0], **change}], False)
+            self.assertEqual(request.call_count, 1)
+        for wait in ({"phase": "unknown", "from_id": 2, "seconds": 93}, {"phase": "review", "from_id": 0, "seconds": 93},
+                     {"phase": "review", "from_id": 2, "seconds": -1}, {"phase": "revision", "from_id": 2, "seconds": 93},
+                     {"phase": "review", "from_id": True, "seconds": 93}):
+            request, _ = self.invoke(args, [{**raw[0], "wait": wait}], False)
+            self.assertEqual(request.call_count, 1)
+        request, _ = self.invoke(args, [{**raw[0], "action": "submitted"}], False)
+        self.assertEqual(request.call_count, 1)
+
     def test_compact_review_shows_structured_binding_without_inline_document(self):
         response = self.snapshot()
         gate = response["review"]["gates"]["solution"]

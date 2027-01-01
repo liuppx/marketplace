@@ -72,6 +72,8 @@ Run `execution-inbox --project-id 8 --filter auto` with regular project credenti
 
 Use `execution-inbox --project-id 8 --filter solution_mine` for proposals waiting on you or `solution_others` for those waiting on someone else. The server lists the longest waits first. `solution_counts` covers both queues across all pages. The optional `solution_review` object shows the action, owners, elapsed seconds and a short preview. Use `proposal-status --include-document` to read the complete proposal and return reason before revising it. The original filters still work with older servers.
 
+`execution-history --task-id 123` reads the gate timeline and server-paired review and revision wait intervals. It omits full proposal documents and leaves incomplete historical intervals unknown.
+
 With the appropriate project or task role, `execution-follow-up` can set one assignment using both the task revision and follow-up version. Include the owner, reason, next action, a time with an explicit offset, and the condition for resuming. Re-read on conflict or uncertain delivery. Approvals, changes to human-authored assignments and resolution require a signed-in person. See the [execution contract](references/execution-api.md) for examples.
 
 After linking a PR, re-read the review for the new revision, GitHub queue state, required Tester suite and evidence counts. When `review.permissions.sync_github` is true for the regular profile, `execution-sync --task-id 123 --revision 6` queues a check for the reviewed revision. Re-read on conflicts.
