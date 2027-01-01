@@ -83,6 +83,7 @@ class CatalogPromptContractTests(unittest.TestCase):
     def test_provider_token_detection_covers_official_domain_labels(self):
         self.assertTrue(CATALOG_CYCLE.provider_token_present("https://docs.anthropic.com/models", "anthropic"))
         self.assertTrue(CATALOG_CYCLE.provider_token_present("site:platform.openai.com", "openai"))
+        self.assertTrue(CATALOG_CYCLE.provider_token_present("Also checked Anthropic.", "anthropic"))
         self.assertFalse(CATALOG_CYCLE.provider_token_present("https://example.com/myanthropicmodel", "anthropic"))
 
     def test_scheduled_prompt_requires_regional_and_time_window_review(self):
@@ -233,6 +234,18 @@ class RotationTests(unittest.TestCase):
         self.config["provider_scope"] = ["p0", "p1", "p3"]
         with self.assertRaisesRegex(CATALOG_CYCLE.CycleError, "changed during the current weekly rotation"):
             self.plan("2026-12-29T15:00:00Z", True)
+
+    def test_rejects_modified_weekly_group_members_and_removed_scope(self):
+        self.config["provider_scope"] = ["p0", "p1"]
+        self.plan("2026-12-28T15:00:00Z", True)
+        saved = json.loads(self.state.read_text())
+        saved["model_counts"]["p2"] = 17
+        self.state.write_text(json.dumps(saved))
+        with self.assertRaises(CATALOG_CYCLE.ScopeError):
+            self.plan("2026-12-29T15:00:00Z")
+        self.config.pop("provider_scope")
+        with self.assertRaises(CATALOG_CYCLE.ScopeError):
+            self.plan("2026-12-29T15:00:00Z")
 
     def test_scoped_weekly_state_isolated_from_legacy_rotation_state(self):
         legacy = self.plan("2026-12-28T15:00:00Z", True)
@@ -569,7 +582,7 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
         work = self.candidate()
         with self.assertRaisesRegex(CATALOG_CYCLE.CycleError, "Snapshot provider"):
             CATALOG_CYCLE.stage_catalog(work, self.base, "202612271000_refresh_test_catalog",
-                                        weekly_providers={"another"})
+                                        changed_providers={"another"})
 
     def scoped_candidate(self, *, snapshot_providers=("openai",), migration_providers=("openai",), test_provider_ids=()):
         work = self.home / f"scoped-work-{len(list(self.home.glob('scoped-work-*')))}"
@@ -622,29 +635,53 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
         work, version = self.scoped_candidate()
         start = CATALOG_CYCLE.git(work, "rev-parse", "HEAD")
         tree = CATALOG_CYCLE.stage_catalog(work, start, version,
-                                           scope_providers={"openai", "deepseek"},
+                                           assigned_providers={"openai", "deepseek"},
                                            changed_providers={"openai"})
         self.assertTrue(tree)
         outside, outside_version = self.scoped_candidate(snapshot_providers=("openai", "deepseek"))
         outside_start = CATALOG_CYCLE.git(outside, "rev-parse", "HEAD")
         with self.assertRaisesRegex(CATALOG_CYCLE.CycleError, "Snapshot provider IDs differ"):
             CATALOG_CYCLE.stage_catalog(outside, outside_start, outside_version,
-                                        scope_providers={"openai"}, changed_providers={"openai"})
+                                        assigned_providers={"openai"}, changed_providers={"openai"})
         wrong_migration, wrong_version = self.scoped_candidate(migration_providers=("openai", "deepseek"))
         wrong_start = CATALOG_CYCLE.git(wrong_migration, "rev-parse", "HEAD")
         with self.assertRaisesRegex(CATALOG_CYCLE.CycleError, "Migration provider IDs differ"):
             CATALOG_CYCLE.stage_catalog(wrong_migration, wrong_start, wrong_version,
-                                        scope_providers={"openai", "deepseek"}, changed_providers={"openai"})
+                                        assigned_providers={"openai", "deepseek"}, changed_providers={"openai"})
         wrong_test, wrong_test_version = self.scoped_candidate(test_provider_ids=("anthropic",))
         wrong_test_start = CATALOG_CYCLE.git(wrong_test, "rev-parse", "HEAD")
         with self.assertRaisesRegex(CATALOG_CYCLE.ScopeError, "Provider reference outside the current assignment"):
             CATALOG_CYCLE.stage_catalog(wrong_test, wrong_test_start, wrong_test_version,
-                                        scope_providers={"openai", "deepseek"}, changed_providers={"openai"})
+                                        assigned_providers={"openai", "deepseek"}, changed_providers={"openai"})
         unknown_test, unknown_test_version = self.scoped_candidate(test_provider_ids=("provider-not-in-catalog",))
         unknown_test_start = CATALOG_CYCLE.git(unknown_test, "rev-parse", "HEAD")
         with self.assertRaisesRegex(CATALOG_CYCLE.ScopeError, "Provider reference outside the current assignment"):
             CATALOG_CYCLE.stage_catalog(unknown_test, unknown_test_start, unknown_test_version,
-                                        scope_providers={"openai", "deepseek"}, changed_providers={"openai"})
+                                        assigned_providers={"openai", "deepseek"}, changed_providers={"openai"})
+
+    def test_scoped_publish_requires_daily_assignment_before_tests_or_delivery(self):
+        work, version = self.scoped_candidate()
+        config = {"router_repo": str(work), "provider_rotation": "weekly", "provider_scope": ["deepseek", "openai"]}
+        receipt = {
+            "start_sha": CATALOG_CYCLE.git(work, "rev-parse", "HEAD"),
+            "diagnostics": {"origin": "example/router", "upstream": "yeying-community/router"},
+            "provider_plan": {"scope": config["provider_scope"], "selected": ["deepseek"]},
+            "result": {"migration_version": version, "providers": ["openai"], "tests": []},
+        }
+        with mock.patch.object(CATALOG_CYCLE, "check_models") as verify:
+            with self.assertRaisesRegex(CATALOG_CYCLE.ScopeError, "outside the assigned"):
+                CATALOG_CYCLE.publish(config, self.home, receipt)
+            verify.assert_not_called()
+        self.assertNotIn("delivery_attempted", receipt)
+        self.assertEqual(CATALOG_CYCLE.git(work, "rev-parse", "HEAD"), receipt["start_sha"])
+
+    def test_scoped_candidate_cannot_hide_providers_by_dropping_existing_embeds(self):
+        work, version = self.scoped_candidate()
+        loader = work / CATALOG_CYCLE.MODEL_DIR / "provider_migration_snapshot.go"
+        loader.write_text(loader.read_text().splitlines()[-1] + "\n")
+        with self.assertRaisesRegex(CATALOG_CYCLE.ScopeError, "preserve all existing"):
+            CATALOG_CYCLE.stage_catalog(work, CATALOG_CYCLE.git(work, "rev-parse", "HEAD"), version,
+                                        assigned_providers={"openai"}, changed_providers={"openai"})
 
     def test_weekly_scope_rejects_tests_for_another_day_in_same_scope(self):
         work, version = self.scoped_candidate(test_provider_ids=("deepseek",))
@@ -652,7 +689,6 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
         with self.assertRaisesRegex(CATALOG_CYCLE.ScopeError, "outside the current assignment: deepseek"):
             CATALOG_CYCLE.stage_catalog(
                 work, start, version,
-                scope_providers={"openai", "deepseek"},
                 assigned_providers={"openai"},
                 changed_providers={"openai"},
             )
@@ -665,7 +701,6 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
         with self.assertRaisesRegex(CATALOG_CYCLE.ScopeError, "Provider reference outside the current assignment: deepseek"):
             CATALOG_CYCLE.stage_catalog(
                 work, start, version,
-                scope_providers={"openai", "deepseek"},
                 assigned_providers={"openai"},
                 changed_providers={"openai"},
             )

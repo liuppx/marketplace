@@ -365,20 +365,18 @@ def provider_plan(config: dict[str, Any], inventory: dict[str, int], started_at:
     """Pin weekly groups and their provider scope on the first live call."""
     scope = effective_provider_scope(config, inventory)
     configured = "provider_scope" in config
-    today = None
-    if config.get("provider_rotation", "all") == "weekly":
-        today = dt.datetime.fromisoformat(started_at.replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Shanghai")).date()
+    if not configured and config.get("provider_rotation", "all") == "all":
+        return {"mode": "all", "selected": scope}
+    today = dt.datetime.fromisoformat(started_at.replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Shanghai")).date()
     metadata = {
         "scope": scope,
         "scope_sha256": provider_scope_digest(scope),
         "scope_configured": configured,
         "unassigned_count": len(inventory) - len(scope),
+        "timezone": "Asia/Shanghai", "date": today.isoformat(),
     }
     if config.get("provider_rotation", "all") == "all":
-        if not configured:
-            return {"mode": "all", "selected": scope}
         return {"mode": "all", "selected": scope, **metadata}
-    metadata.update(timezone="Asia/Shanghai", date=today.isoformat())
     monday = (today - dt.timedelta(days=today.weekday())).isoformat()
     path = Path(config["state_dir"]) / "provider-week.json"
     saved = {}
@@ -472,13 +470,12 @@ def validate_agent_result(
         if any(not isinstance(source, dict) or source.get("provider_id") not in value["scanned_providers"]
                for source in value["sources"]):
             raise ScopeError("Provider evidence outside the scanned assignment")
-        outside = (provider_universe or inventory) - inventory
+    if strict_scope and provider_universe is not None:
+        outside = provider_universe - inventory
         for text in [value["summary"], *value["search_queries"]]:
             if not isinstance(text, str) or any(provider_token_present(text, provider) for provider in outside):
                 raise ScopeError("Search or summary references a provider outside the current assignment")
         for source in value["sources"]:
-            if not isinstance(source, dict):
-                continue
             if any(
                 isinstance(source.get(field), str)
                 and any(provider_token_present(source[field], provider) for provider in outside)
@@ -711,7 +708,7 @@ def check_weekly_migration(previous: str, updated: str, version: str, providers:
         raise CycleError("Scoped migration must contain only a direct provider upsert")
     ids = json.loads("[" + entry["ids"] + "]")
     if len(ids) != len(providers) or set(ids) != providers:
-        raise CycleError("Migration provider IDs differ from the reviewed snapshot")
+        raise ScopeError("Migration provider IDs differ from the reviewed snapshot")
 
 
 def provider_token_present(text: str, provider: str) -> bool:
@@ -752,8 +749,6 @@ def stage_catalog(
     start_sha: str,
     version: str,
     *,
-    weekly_providers: set[str] | None = None,
-    scope_providers: set[str] | None = None,
     assigned_providers: set[str] | None = None,
     changed_providers: set[str] | None = None,
 ) -> str:
@@ -786,21 +781,20 @@ def stage_catalog(
     updated = (repo / runner).read_text(encoding="utf-8").strip()
     if version in previous or version not in updated:
         raise CycleError("Missing or reused migration version")
-    if weekly_providers is not None:
-        if set(snapshot_models(repo / snapshot)) != weekly_providers:
-            raise CycleError("Snapshot provider IDs differ from the reviewed providers")
-        check_weekly_migration(previous, updated, version, weekly_providers)
-    if scope_providers is not None:
-        changed = changed_providers or set()
-        if not changed or not changed.issubset(scope_providers):
-            raise CycleError("Changed provider IDs are outside provider_scope")
-        snapshot_providers = set(snapshot_models(repo / snapshot))
-        if snapshot_providers != changed:
-            raise CycleError("Snapshot provider IDs differ from changed providers in provider_scope")
-        check_weekly_migration(previous, updated, version, changed)
-        assignment = assigned_providers or scope_providers
-        check_scoped_reference_changes(repo, tests, assignment, detect_unknown_test_ids=True)
-        check_scoped_reference_changes(repo, records, assignment)
+    if assigned_providers is not None and (not changed_providers or not changed_providers <= assigned_providers):
+        raise ScopeError("Changed provider IDs are outside the current assignment")
+    if changed_providers is not None:
+        if set(snapshot_models(repo / snapshot)) != changed_providers:
+            raise ScopeError("Snapshot provider IDs differ from the reviewed providers")
+        check_weekly_migration(previous, updated, version, changed_providers)
+    if assigned_providers is not None:
+        original_loader = git(repo, "show", "HEAD:" + loader)
+        previous_embeds = re.findall(r"^//go:embed .+$", original_loader, re.MULTILINE)
+        current_embeds = re.findall(r"^//go:embed .+$", (repo / loader).read_text(encoding="utf-8"), re.MULTILINE)
+        if sorted(current_embeds) != sorted([*previous_embeds, "//go:embed " + Path(snapshot).name]):
+            raise ScopeError("Scoped catalog changes must preserve all existing snapshot embeds")
+        check_scoped_reference_changes(repo, tests, assigned_providers, detect_unknown_test_ids=True)
+        check_scoped_reference_changes(repo, records, assigned_providers)
     return git(repo, "write-tree")
 
 
@@ -838,30 +832,19 @@ def publish(config: dict[str, Any], run_dir: Path, receipt: dict[str, Any]) -> N
     if (origin, upstream) != (receipt["diagnostics"]["origin"], receipt["diagnostics"]["upstream"]):
         raise CycleError("The GitHub route changed during the cycle")
     version = value["migration_version"]
-    weekly_providers = None
-    if config.get("provider_rotation") == "weekly":
-        weekly_providers = set(value["providers"])
-        if not weekly_providers or not weekly_providers.issubset(receipt["provider_plan"]["selected"]):
-            raise CycleError("Change outside the assigned provider group")
-    provider_plan = receipt.get("provider_plan") or {}
-    configured_scope = None
-    assigned_providers = None
-    if provider_plan.get("scope_configured"):
-        configured_scope = set(provider_plan["scope"])
-        assigned_providers = set(provider_plan["selected"])
-        if not set(value["providers"]).issubset(configured_scope):
-            raise ScopeError("Change outside provider_scope")
-    scoped_changes = ({
-        "scope_providers": configured_scope,
-        "assigned_providers": assigned_providers,
-        "changed_providers": set(value["providers"]),
-    }
-                      if configured_scope is not None else {})
-    tree = stage_catalog(
-        repo, receipt["start_sha"], version,
-        weekly_providers=weekly_providers,
-        **scoped_changes,
-    )
+    changed = None
+    assigned = None
+    if "provider_scope" in config or config.get("provider_rotation") == "weekly":
+        plan = receipt["provider_plan"]
+        changed = set(value["providers"])
+        selected = set(plan["selected"])
+        if not changed or not changed <= selected:
+            raise ScopeError("Change outside the assigned provider group")
+        if "provider_scope" in config:
+            if plan["scope"] != sorted(config["provider_scope"]) or not selected <= set(plan["scope"]):
+                raise ScopeError("Assignment outside provider_scope")
+            assigned = selected
+    tree = stage_catalog(repo, receipt["start_sha"], version, changed_providers=changed, assigned_providers=assigned)
     # Preserve the reviewed candidate if a later GitHub operation fails after the temporary clone is gone.
     with (run_dir / "candidate.patch").open("xb") as patch:
         subprocess.run(["git", "diff", "--cached", "--binary", "--no-ext-diff"], cwd=repo,
@@ -920,10 +903,9 @@ def execute_cycle(config: dict[str, Any], *, dry_run: bool) -> int:
                 work = dict(config, router_repo=str(repo), current_run_dir=str(run_dir))
                 inventory = provider_inventory(repo)
                 plan = provider_plan(config, inventory, receipt["started_at"], persist=not dry_run)
-                plan.setdefault("scope", sorted(inventory))
-                plan.setdefault("scope_sha256", provider_scope_digest(plan["scope"]))
-                plan.setdefault("scope_configured", "provider_scope" in config)
-                plan.setdefault("unassigned_count", len(set(inventory) - set(plan["scope"])))
+                if "scope" not in plan:
+                    plan.update(scope=plan["selected"], scope_sha256=provider_scope_digest(plan["selected"]),
+                                scope_configured=False, unassigned_count=0)
                 receipt["provider_plan"] = plan
                 receipt["provider_scope"] = {
                     "configured": plan["scope_configured"],
@@ -936,7 +918,7 @@ def execute_cycle(config: dict[str, Any], *, dry_run: bool) -> int:
                 if selected:
                     value = run_codex(work, run_dir, dry_run=dry_run, inventory=selected,
                                       scope=plan["scope"] if plan["scope_configured"] else None,
-                                      provider_universe=set(inventory))
+                                      provider_universe=set(inventory) if plan["scope_configured"] else None)
                 else:
                     value = {"outcome": "skipped", "summary": "No providers assigned for this day"}
                 receipt["result"] = value

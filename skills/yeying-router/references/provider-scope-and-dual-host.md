@@ -70,11 +70,11 @@ Machine 2 configuration fields
 }
 ```
 
-These are configuration fragments, not standalone files. `router_repo`, credentials, search MCP server and the remaining required fields still come from the common template. The hosts use separate private credentials and state. Do not copy Codex, gateway or GitHub credentials between machines.
+Merge these configuration fragments into each host's private JSON file. `router_repo`, credentials, search MCP server and the remaining required fields still come from the common template. The hosts use separate private credentials and state. Do not copy Codex, gateway or GitHub credentials between machines.
 
 ## Scope enforcement and evidence
 
-The controller passes only the selected IDs to the scheduled agent. For a complete result, every assigned ID must be scanned, and each scanned provider must have source coverage. A result containing a scanned provider outside the assignment is rejected. Search summaries and evidence claims or URLs that reference a different known catalog provider are also rejected. A `no_change` result applies only to the selected group and requires complete evidence for that group.
+The prompt identifies the host scope and digest for context. Only the selected IDs are assigned for discovery. For a complete result, every assigned ID must be scanned, and each scanned provider must have source coverage. A result containing a scanned provider outside the assignment is rejected. Search summaries, claims and URLs are checked for explicit IDs of other catalog providers, including domain labels. Review the actual source pages for aliases and ambiguous names. A `no_change` result applies only to the selected group and requires complete evidence for that group.
 
 For prepared changes, changed provider IDs must be within the configured scope and the selected daily group. The new snapshot and appended literal migration must both name exactly the changed provider IDs. Added test assertions and verification-record lines may not reference a known provider outside the selected group. The controller stages only the expected snapshot, loader, migration, provider tests, dated verification record and docs index.
 
@@ -84,7 +84,7 @@ The generated Router migration remains an ordinary reviewable catalog migration.
 
 Both hosts use `liuppx/router:main` as `origin` and `yeying-community/router:main` as `upstream`. Keep independent private state and lock paths on each host so weekly assignments and receipts cannot overwrite one another. Schedule the non-domestic host at 11:00 and the domestic host at 23:00, both in `Asia/Shanghai`.
 
-The 12-hour gap reduces normal contention. It does not coordinate manual runs or guarantee that a long cycle cannot overlap another invocation. Each host has a local nonblocking lock. Both installations update the same upstream Router pull request from `liuppx/router:main`.
+The 12-hour gap reduces normal contention. It does not coordinate manual runs or guarantee that a long cycle cannot overlap another invocation. Each host has a local nonblocking lock. Both installations update the same upstream Router pull request from `liuppx/router:main`. The assignment restricts the new commit. An open PR can contain earlier catalog commits from the other host.
 
 Before publishing, the GitHub API delivery path verifies that the live fork head still equals the fetched `origin/main` tracking ref. It creates commits with the observed remote parent and updates the branch with `force: false`. If another host advances the fork between the check and update, GitHub rejects the non-fast-forward update. The scheduled controller preserves the candidate and receipt for reconciliation. Never force-push or blindly retry. First inspect the current fork head and open Router PR, then refresh the checkout and decide whether the candidate remains valid.
 

@@ -86,7 +86,7 @@ See [provider scope and dual-host operation](references/provider-scope-and-dual-
 
 Set `"provider_rotation": "weekly"` in the private config. The `plan` command previews all seven groups and today's `selected` IDs without invoking Codex. Each provider appears once. Daily provider counts differ by at most one. The allocator distributes larger model catalogs first. For 22 providers, one day has four providers and the other six have three each.
 
-Selection uses the start date in Asia/Shanghai, including for runs that cross midnight. The first live run in a Monday-to-Sunday week records the refreshed inventory and active scope in `state_dir/provider-week.json`. Retries use the same group. Additions within the inventory appear in `deferred` until next week. Preview and rehearsal use local main and never create a weekly assignment. Missing assigned providers or evidence stop delivery. A daily `no_change` applies only to that group. Check the week's live receipts to establish actual coverage. Skipped or failed days do not count as completed.
+Selection uses the start date in Asia/Shanghai, including for runs that cross midnight. The first live run in a Monday-to-Sunday week records the refreshed inventory and active scope in `state_dir/provider-week.json`. Retries use the same group. With no scope configured, new providers appear in `deferred` until next week. For scoped hosts, assign each new provider to one host explicitly. Preview and rehearsal use local main and never create a weekly assignment. Missing assigned providers or evidence stop delivery. A daily `no_change` applies only to that group. Check the week's live receipts to establish actual coverage. Skipped or failed days do not count as completed.
 
 ### Daily scheduling
 
