@@ -80,6 +80,11 @@ class ResultValidationTests(unittest.TestCase):
 
 
 class CatalogPromptContractTests(unittest.TestCase):
+    def test_provider_token_detection_covers_official_domain_labels(self):
+        self.assertTrue(CATALOG_CYCLE.provider_token_present("https://docs.anthropic.com/models", "anthropic"))
+        self.assertTrue(CATALOG_CYCLE.provider_token_present("site:platform.openai.com", "openai"))
+        self.assertFalse(CATALOG_CYCLE.provider_token_present("https://example.com/myanthropicmodel", "anthropic"))
+
     def test_scheduled_prompt_requires_regional_and_time_window_review(self):
         prompt = CATALOG_CYCLE.cycle_prompt({"search_mcp_server": "public-search"}, dry_run=True)
         for required in (

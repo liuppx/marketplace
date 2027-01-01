@@ -715,7 +715,8 @@ def check_weekly_migration(previous: str, updated: str, version: str, providers:
 
 
 def provider_token_present(text: str, provider: str) -> bool:
-    return re.search(rf"(?<![a-z0-9._-]){re.escape(provider)}(?![a-z0-9._-])", text, re.IGNORECASE) is not None
+    # Provider IDs also occur as the registrable label in official hostnames.
+    return re.search(rf"(?<![a-z0-9_]){re.escape(provider)}(?![a-z0-9_])", text, re.IGNORECASE) is not None
 
 
 def check_scoped_reference_changes(
