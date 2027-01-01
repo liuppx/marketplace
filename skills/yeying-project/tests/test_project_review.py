@@ -174,6 +174,41 @@ class ProjectReviewTest(unittest.TestCase):
         row["solution_review"] = "invalid"
         self.invoke(args, {"items": [row]}, False)
 
+    def test_solution_inbox_uses_one_scoped_request_and_server_wait_for_each_queue(self):
+        for queue, seconds in (("mine", 0), ("others", 735), ("mine", None)):
+            selected = "solution_" + queue
+            args = ["execution-inbox", "--project-id", "3", "--filter", selected, "--page", "2"]
+            counts = {"mine": 51, "others": 51}
+            row = {"task": {"id": 6, "project_id": 3}, "automation": {"revision": 4},
+                   "solution_review": {"queue": queue, "waiting_seconds": seconds, "owner_ids": [12],
+                                       "document": "private-value"}}
+            response = {"items": [row], "filter": selected, "total": 51, "page": 2, "last_page": 2,
+                        "solution_counts": {**counts, "hidden": "private-value"}}
+            request, result = self.invoke(args, response)
+            request.assert_called_once_with({}, "GET", "/api/project/execution/workbench",
+                                            {"project_id": 3, "filter": selected, "page": 2})
+            self.assertEqual(result["solution_counts"], counts)
+            self.assertEqual(result["items"][0]["solution_review"],
+                             {"queue": queue, "waiting_seconds": seconds, "owner_ids": [12]})
+
+    def test_solution_queue_rejects_inconsistent_or_unsupported_answers_without_local_filtering(self):
+        args = ["execution-inbox", "--project-id", "3", "--filter", "solution_mine"]
+        row = {"task": {"id": 6, "project_id": 3}, "automation": {"revision": 4},
+               "solution_review": {"queue": "mine", "waiting_seconds": 97, "summary": "private-value"}}
+        data = {"filter": "solution_mine", "items": [row], "total": 1, "solution_counts": {"mine": 1, "others": 4}}
+        for response in ({"items": []}, {**data, "filter": "all"}, {**data, "total": 2},
+                         {**data, "solution_counts": {"mine": True, "others": 4}},
+                         {**data, "solution_counts": {"mine": 1, "others": -1}},
+                         *[{**data, "items": [{**row, "solution_review": card}]} for card in
+                           (None, {"queue": "others"}, {"queue": "mine", "waiting_seconds": -3},
+                            {"queue": "mine", "waiting_seconds": True})]):
+            request, _ = self.invoke(args, response, False)
+            self.assertEqual(request.call_count, 1)
+        _, result = self.invoke(["execution-inbox", "--project-id", "3"],
+                                {"items": [{**row, "solution_review": {"queue": None, "waiting_seconds": None}}]})
+        self.assertIsNone(result["items"][0]["solution_review"]["queue"])
+        self.assertNotIn("solution_counts", result)
+
     def test_compact_review_shows_structured_binding_without_inline_document(self):
         response = self.snapshot()
         gate = response["review"]["gates"]["solution"]

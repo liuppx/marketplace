@@ -645,7 +645,7 @@ def main() -> int:
                 "project_id": project_review.positive(args.project_id), "filter": args.filter,
                 "page": project_review.positive(args.page),
             })
-            data = project_review.inbox_view(response, args.project_id)
+            data = project_review.inbox_view(response, args.project_id, args.filter)
         elif args.command == "execution-review":
             response = request_api(config, "GET", "/api/project/execution/one", {
                 "task_id": project_review.positive(args.task_id), "view": "review",

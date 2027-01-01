@@ -22,6 +22,7 @@ GATE_FIELDS = (
     "proposal_mode", "proposal_id", "proposal_version", "proposal_sha256",
 )
 METRICS = ("runtime_seconds", "runs", "total_tokens", "cost_microusd")
+SOLUTION_FILTERS = {"solution_mine": "mine", "solution_others": "others"}
 GITHUB_SYNC_FIELDS = ("state", "attempts", "max_attempts", "last_attempt_at", "next_at", "failure_code", "hold")
 TESTER_FIELDS = ("suite", "suite_revision", "case_ids")
 FACT_FIELDS = {
@@ -36,7 +37,8 @@ FACT_FIELDS = {
 def add_commands(subparsers) -> None:
     inbox = subparsers.add_parser("execution-inbox", help="用常规令牌读取项目工作台的精简待办")
     inbox.add_argument("--project-id", type=int, required=True)
-    inbox.add_argument("--filter", choices=("auto", "review", "waiting", "running", "all"), default="auto")
+    inbox.add_argument("--filter", choices=("auto", "review", "waiting", "running", "all", *SOLUTION_FILTERS),
+                       default="auto", help="方案待办按等待时间排序，solution_mine 等我处理，solution_others 等他人处理")
     inbox.add_argument("--page", type=int, default=1)
 
     review = subparsers.add_parser("execution-review", help="一次读取审核摘要、当前证据和执行预算")
@@ -133,10 +135,19 @@ def review_view(data: Any, task_id: int) -> dict:
     return {"server_time": data.get("server_time"), "review": result, "budget": budget}
 
 
-def inbox_view(data: Any, project_id: int) -> dict:
+def inbox_view(data: Any, project_id: int, requested_filter: str = "auto") -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         raise ReviewError("工作台响应格式无效")
     result = _fields(data, ("server_time", "filter", "page", "last_page", "total"))
+    queue = SOLUTION_FILTERS.get(requested_filter)
+    if "solution_counts" in data:
+        counts = _fields(data["solution_counts"], ("mine", "others"))
+        if len(counts) != 2 or any(type(value) is not int or value < 0 for value in counts.values()):
+            raise ReviewError("方案待办数量无效，请重新读取")
+        result["solution_counts"] = counts
+    if queue and (result.get("filter") != requested_filter or "solution_counts" not in result
+                  or type(result.get("total")) is not int or result["total"] != result["solution_counts"][queue]):
+        raise ReviewError("服务未返回对应的方案待办，请核对 Project 服务版本")
     result["items"] = []
     for item in data["items"]:
         row = _fields(item, ("state", "reviews", "rejected", "reviewer_left", "failed_evidence", "needs_proposal",
@@ -146,10 +157,17 @@ def inbox_view(data: Any, project_id: int) -> dict:
             raise ReviewError("工作台返回了其他项目的任务")
         row["task"] = task
         if item.get("solution_review") is not None:
-            row["solution_review"] = _fields(item["solution_review"], (
-                "status", "revision", "action", "owner_ids", "waiting_since", "proposal_id",
+            card = _fields(item["solution_review"], (
+                "status", "revision", "action", "owner_ids", "queue", "waiting_since", "waiting_seconds", "proposal_id",
                 "proposal_version", "summary", "decision_point", "revision_note", "return_reason",
             ))
+            seconds = card.get("waiting_seconds")
+            if (card.get("queue") not in (None, "mine", "others")
+                    or (seconds is not None and (type(seconds) is not int or seconds < 0))):
+                raise ReviewError("方案待办归属或等待时间无效，请重新读取")
+            row["solution_review"] = card
+        if queue and row.get("solution_review", {}).get("queue") != queue:
+            raise ReviewError("方案待办归属与请求不符，请重新读取")
         row.update(_fields(item.get("automation"), ("revision", "risk_level", "paused", "follow_up_version")))
         row["follow_up"] = _follow_up(item.get("follow_up"))
         row["run"] = None if item.get("run") is None else _fields(item["run"], ("id", "status"))
