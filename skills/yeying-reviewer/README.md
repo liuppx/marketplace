@@ -34,7 +34,8 @@ The last command assumes an existing trusted gateway container named `reviewer-g
 | Fields | Source and defaults |
 | --- | --- |
 | name, id, base_branch | Required upstream owner/repo, numeric repository ID and exact branch. Verify through the GitHub repository API |
-| app_id, installation_id, bot_id, key | Required App settings ID, repository installation ID, numeric ID from `GET /users/APP-SLUG[bot]` and key path supporting `~` |
+| auth | Defaults to app. Explicit public mode accepts anonymous GET requests in dry_run only and rejects App credentials and protection access |
+| app_id, installation_id, bot_id, key | App mode requires the App settings ID, repository installation ID, numeric ID from `GET /users/APP-SLUG[bot]` and key path supporting `~` |
 | mode, read_protection | Defaults are dry_run and false. review publishes reviews and checks. merge separately enables merging. Rule access requires Administration read |
 | engine, model, image | Required codex or claude, authorized model name and immutable local sha256 image ID. No cross-provider fallback |
 | network, gateway_name, gateway_ip, gateway_port | Required dedicated internal bridge, gateway container name, static IPv4 address and HTTP port |
@@ -42,6 +43,12 @@ The last command assumes an existing trusted gateway container named `reviewer-g
 | checks, merge_method | Check name to numeric GitHub App ID map, empty by default. Merge requires a nonempty map covering required checks. The reviewer's check is included automatically. Default squash, also supports merge and rebase |
 
 Install the App only on approved repositories with no protection bypass. Grant Metadata, Contents, Pull requests, Checks and Commit statuses read. For review grant Pull requests and Checks write. Merge also requires Contents write and `read_protection = true`. The controller requests a separate Contents write token only for the merge step. Never use the contributor's identity to approve their PR.
+
+#### Public repository trial
+
+Set `auth = "public"` for the repository in the example and remove app_id, installation_id, bot_id and key. Keep `mode = "dry_run"` and `read_protection = false`. This limits access to public repositories without any GitHub credentials, GraphQL calls or writes. Anonymous quotas are shared by outgoing IP. Start with one repository every 15 minutes and adjust based on open PR counts and rate limits. Use a separately authorized App for private repositories or publication.
+
+If authorized to use the community Router, run the [optional Codex relay](assets/router_gateway.py) as `python3 -I router_gateway.py INTERNAL_IP PORT MODEL` inside a dedicated gateway container. Supply the Router credential on the first line of standard input. Use a read-only filesystem and bind the internal network address without exposing host ports. Attach only the gateway to a separate controlled egress network. It forwards text streams for a single model to `https://router.yeying.pub/v1/responses` and removes client tool declarations. Keep credentials out of arguments, images and review containers. Verify access to the chosen model in the account's catalog before running.
 
 ### Operations and recovery
 

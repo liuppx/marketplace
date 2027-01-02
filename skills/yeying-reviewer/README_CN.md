@@ -14,7 +14,7 @@ P0 指严重资金、数据、权限或可用性事故。P1 包括重要错误�
 
 ### 配置
 
-把本目录独立安装在 `$HOME/skills/yeying-reviewer`。需要 Linux 或 macOS、Python 3.11+、OpenSSL、Docker、独立 [GitHub App](https://docs.github.com/apps/creating-github-apps) 和受控模型网关。运行用户须能操作 Docker，请使用隔离的专用主机。无需克隆被审项目。
+把本目录独立安装在 `$HOME/skills/yeying-reviewer`。需要 Linux 或 macOS、Python 3.11+、OpenSSL、Docker、正式评审使用的独立 [GitHub App](https://docs.github.com/apps/creating-github-apps) 和受控模型网关。运行用户须能操作 Docker，请使用隔离的专用主机。无需克隆被审项目。
 
 ```sh
 cd "$HOME/skills/yeying-reviewer"
@@ -34,7 +34,8 @@ docker network connect --ip 172.28.0.2 reviewer-internal reviewer-gateway
 | 字段 | 来源与默认值 |
 | --- | --- |
 | name、id、base_branch | 上游 owner/repo、数字仓库 ID 和准确分支。必填。通过 GitHub 仓库 API 核对 |
-| app_id、installation_id、bot_id、key | 必填。App 设置、仓库安装记录、`GET /users/APP-SLUG[bot]` 的数字 ID 和私钥路径，支持 `~` |
+| auth | 默认 app。公开仓库可显式选择 public，强制匿名 GET 和 dry_run，禁止提供 App 字段或访问保护规则 |
+| app_id、installation_id、bot_id、key | app 模式必填。App 设置、仓库安装记录、`GET /users/APP-SLUG[bot]` 的数字 ID 和私钥路径，支持 `~` |
 | mode、read_protection | 默认 dry_run、false。review 提交评审和检查，merge 另行授权合并。读取保护规则需 Administration 只读 |
 | engine、model、image | 必填。codex 或 claude、已授权模型名称和构建得到的 sha256 镜像 ID。失败不切换供应商 |
 | network、gateway_name、gateway_ip、gateway_port | 必填。专用内部桥接网络、网关容器名、静态 IPv4 地址和 HTTP 端口 |
@@ -42,6 +43,12 @@ docker network connect --ip 172.28.0.2 reviewer-internal reviewer-gateway
 | checks、merge_method | 检查名称到 GitHub App 数字 ID 的映射，默认空。合并要求非空且覆盖仓库必需检查。机器人自身检查自动加入。默认 squash，也可用 merge 或 rebase |
 
 App 仅安装到获准仓库，禁用绕过保护。最低读取 Metadata、Contents、Pull requests、Checks、Commit statuses。review 增加 Pull requests 和 Checks 写入。merge 还需 Contents 写入和 `read_protection = true`，控制器仅在准备合并时另取内容写令牌。不得使用贡献者身份自审。
+
+#### 公开仓库试运行
+
+使用配置模板时，为对应仓库设置 `auth = "public"`，删除 app_id、installation_id、bot_id 和 key。保留 `mode = "dry_run"` 及 `read_protection = false`。此模式只读取公开仓库，不使用个人 GitHub 凭据，也不能执行 GraphQL 或写操作。匿名请求配额按出口 IP 共享，建议从单仓每 15 分钟一次开始，按 PR 数量和限流记录调整。需要评审私有仓库或发布结果时，换用独立 App 并重新核对授权。
+
+如已获准使用社区 Router，可使用 [Codex 转发示例](assets/router_gateway.py)。在专用网关容器内运行 `python3 -I router_gateway.py INTERNAL_IP PORT MODEL`，通过标准输入第一行提供 Router 专用密钥。使用只读文件系统，绑定客户端内部网络地址，不映射主机端口。仅网关容器另接受控出口网络。它固定转发至 `https://router.yeying.pub/v1/responses`，只接收配置模型的文本流请求，剔除客户端工具声明。不要把密钥放进启动参数、镜像或评审容器。该示例仅用于 Codex。运行前通过模型目录确认账号可以使用该模型。
 
 ### 运行与恢复
 

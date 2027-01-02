@@ -62,13 +62,14 @@ class RateLimit(Rejected):
 
 def send(token, url, method="GET", body=None):
     require(url.startswith(API + "/"), "GitHub 分页来源错误")
+    require(token or (method == "GET" and body is None), "匿名模式禁止 GitHub 写入和 GraphQL")
     request = urllib.request.Request(
         url,
         method=method,
         data=None if body is None else json.dumps(body).encode(),
         headers={
             "Accept": "application/vnd.github+json",
-            "Authorization": "Bearer " + token,
+            **({"Authorization": "Bearer " + token} if token else {}),
             "X-GitHub-Api-Version": "2022-11-28",
             "Content-Type": "application/json",
         },
@@ -94,9 +95,14 @@ def send(token, url, method="GET", body=None):
 class GitHub:
     def __init__(self, repo, merge=False):
         self.repo = repo
+        self.root = API + "/repos/" + repo["name"]
+        if repo.get("auth") == "public":
+            require(repo["mode"] == "dry_run" and not merge, "匿名模式仅允许只读预览")
+            self.token, self.merge = None, False
+            require(self.identity()["visibility"] == "public", "目标仓库未公开")
+            return
         app = repo["app_id"]
         token = jwt(app, repo["key"])
-        self.root = API + "/repos/" + repo["name"]
         identity = send(token, API + "/app")[0]
         require(identity["id"] == app, "App 身份不符")
         installation = send(token, self.root + "/installation")[0]

@@ -34,6 +34,7 @@ def repositories(path):
         require(isinstance(item, dict), "仓库配置格式错误")
         defaults = {
             "mode": "dry_run",
+            "auth": "app",
             "read_protection": False,
             "rules": [],
             "max_bytes": 96000,
@@ -44,10 +45,6 @@ def repositories(path):
             "name",
             "id",
             "base_branch",
-            "app_id",
-            "installation_id",
-            "bot_id",
-            "key",
             "engine",
             "model",
             "image",
@@ -57,13 +54,23 @@ def repositories(path):
             "gateway_port",
             "policy",
         }
+        public = item.get("auth") == "public"
+        if not public:
+            required.update({"app_id", "installation_id", "bot_id", "key"})
         require(required <= set(item) <= required | set(defaults), "仓库配置有缺项或未知项")
         repo = defaults | item
-        require(
-            all(
-                positive(repo[k])
-                for k in ("id", "app_id", "installation_id", "bot_id", "max_bytes", "gateway_port")
+        require(repo["auth"] in ("app", "public"), "GitHub 身份类型无效")
+        if public:
+            require(
+                repo["mode"] == "dry_run" and repo["read_protection"] is False,
+                "公开仓库匿名访问仅支持只读预览",
             )
+            repo.update(app_id=None, bot_id=None)
+        numeric = ("id", "max_bytes", "gateway_port")
+        if not public:
+            numeric += ("app_id", "installation_id", "bot_id")
+        require(
+            all(positive(repo[k]) for k in numeric)
             and repo["id"] not in ids
             and repo["name"] not in names
             and re.fullmatch(r"[\w.-]+/[\w.-]+", repo["name"], re.ASCII)
@@ -112,7 +119,7 @@ def tick(repo, args, ledger):
     if args.action == "doctor":
         Client(repo).doctor()
         numbers = api.discover()
-        print(ledger.log(repo, f"环境和仓库身份正常，发现 {len(numbers)} 个候选 PR", {}))
+        print(ledger.log(repo, f"客户端与仓库检查通过，发现 {len(numbers)} 个候选 PR", {}))
         return 0
     if args.number:
         numbers = [args.number]

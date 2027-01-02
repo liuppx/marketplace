@@ -305,3 +305,53 @@ class ApiTests(unittest.TestCase):
             path.chmod(0o644)
             with self.assertRaises(Stop):
                 list(repositories(path))
+
+    def test_public_read_only_ignores_personal_login(self):
+        from github_api import send
+
+        repo = dict(REPO, auth="public", mode="dry_run", bot_id=None, app_id=None)
+        with patch(
+            "github_api.send", return_value=(dict(PR["base"]["repo"], visibility="public"), "")
+        ) as get:
+            api = GitHub(repo)
+            get.assert_called_once_with(None, API + "/repos/org/app")
+            with self.assertRaises(Stop):
+                api.write("/check-runs", {})
+            with self.assertRaises(Stop):
+                GitHub(repo, merge=True)
+        with (
+            patch("github_api.send", return_value=(dict(PR["base"]["repo"], visibility="private"), "")),
+            self.assertRaises(Stop),
+        ):
+            GitHub(repo)
+        with self.assertRaises(Stop):
+            send(None, API + "/graphql", "POST", {})
+        with patch("github_api.urllib.request.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value = b"{}"
+            send(None, API + "/repos/org/app")
+            request = opener.return_value.open.call_args.args[0]
+            self.assertFalse(request.has_header("Authorization"))
+
+    def test_public_config_rejects_credentials_and_write_modes(self):
+        text = (Path(__file__).resolve().parents[1] / "assets/reviewer.toml.example").read_text()
+        text = (
+            "\n".join(
+                line
+                for line in text.splitlines()
+                if not line.startswith(("key =", "app_id =", "installation_id =", "bot_id =", "auth ="))
+            )
+            + '\nauth = "public"\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "config"
+            file.write_text(text)
+            file.chmod(0o600)
+            self.assertIsNone(next(repositories(file))["app_id"])
+            for variant in (
+                text + 'key = "test"\n',
+                text.replace("dry_run", "review"),
+                text.replace("false", "true"),
+            ):
+                file.write_text(variant)
+                with self.assertRaises(Stop):
+                    list(repositories(file))
