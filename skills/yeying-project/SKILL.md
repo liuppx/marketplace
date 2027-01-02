@@ -90,6 +90,9 @@ python3 scripts/project_lifecycle.py advance --state /path/to/repository/.projec
 
 # Project-backed Agent run. Request uses [project], claim and report use [agent].
 python3 scripts/project_api.py execution-inbox --project-id 8 --filter auto
+python3 scripts/project_api.py execution-inbox --project-id 8 --filter solution_mine
+python3 scripts/project_api.py execution-inbox --project-id 8 --filter solution_others
+python3 scripts/project_api.py execution-history --task-id 123
 python3 scripts/project_api.py execution-review --task-id 123
 python3 scripts/project_api.py execution-one --task-id 123
 python3 scripts/project_api.py execution-request --task-id 123 --revision 1

@@ -26,7 +26,7 @@ SOLUTION_FILTERS = {"solution_mine": "mine", "solution_others": "others"}
 GITHUB_SYNC_FIELDS = ("state", "attempts", "max_attempts", "last_attempt_at", "next_at", "failure_code", "hold")
 TESTER_FIELDS = ("suite", "suite_revision", "case_ids")
 HISTORY_FIELDS = ("id", "kind", "action", "status", "revision", "reviewer_id", "decided_by", "actor_id",
-                  "evidence", "created_at", "proposal_version", "legacy")
+                  "created_at", "proposal_version", "legacy")
 FACT_FIELDS = {
     "pr": (),
     "ci": ("check_count", "passed", "failed", "pending", "required_count", "missing_count", "missing_checks"),
@@ -181,7 +181,7 @@ def inbox_view(data: Any, project_id: int, requested_filter: str = "auto") -> di
 
 
 def history_view(data: Any, task_id: int) -> dict:
-    if not isinstance(data, list):
+    if not isinstance(data, list) or len(data) > 100:
         raise ReviewError("关卡历史响应格式无效")
     result = []
     for raw in data:
@@ -189,16 +189,19 @@ def history_view(data: Any, task_id: int) -> dict:
         if (not item or item.get("kind") not in ("solution", "deployment", "acceptance")
                 or item.get("action") not in ("submitted", "decision", "reassigned", "invalidated")
                 or type(item.get("id")) is not int or item["id"] < 1
-                or type(item.get("revision")) is not int or item["revision"] < 0):
+                or type(item.get("revision")) is not int or item["revision"] < 0
+                or any(isinstance(value, (list, dict)) for value in item.values())):
             raise ReviewError("关卡历史记录无效")
         wait = raw.get("wait")
         if wait is not None:
             clean = _fields(wait, ("phase", "from_id", "seconds"))
             if (item["kind"] != "solution" or clean.get("phase") not in ("review", "revision")
-                    or type(clean.get("from_id")) is not int or clean["from_id"] < 1
+                    or type(clean.get("from_id")) is not int or not 0 < clean["from_id"] < item["id"]
                     or type(clean.get("seconds")) is not int or clean["seconds"] < 0
-                    or (clean["phase"] == "review" and item["action"] != "decision")
-                    or (clean["phase"] == "revision" and item["action"] != "submitted")):
+                    or (clean["phase"] == "review" and (item["action"] != "decision"
+                                                       or item.get("status") not in ("approved", "rejected")))
+                    or (clean["phase"] == "revision" and (item["action"] != "submitted"
+                                                         or item.get("status") != "pending"))):
                 raise ReviewError("评审等待时间与事件不匹配")
             item["wait"] = clean
         result.append(item)
