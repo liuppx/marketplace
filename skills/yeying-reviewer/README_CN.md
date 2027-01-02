@@ -1,0 +1,68 @@
+# yeying-reviewer
+
+[English](README.md) · [设计](../../docs/REVIEWER_PROPOSAL.md) · [源码移植与许可](references/upstreams.md)
+
+在一台受信任的主机上定期巡检 GitHub 上游仓库的开放 PR，包括未邀请机器人的 Fork PR。每个仓库选用一个 Codex 或 Claude 客户端。控制器核对完整差异，跟踪上次 P0/P1，独立复核候选问题，并决定 GitHub 操作。默认只读。
+
+| 完整评审结果 | 正式评审与检查 | 后续 |
+| --- | --- | --- |
+| 有 P0 或 P1 | REQUEST_CHANGES、failure | 禁止合并，等新提交 |
+| 仅 P2 或无问题 | APPROVE、success | 保留建议，合并模式另查仓库条件 |
+| 证据不足、模型失败或无法确定 | 不批准。允许写入且版本仍有效时提交 action_required | 人工核实或下一轮重试 |
+
+P0 指严重资金、数据、权限或可用性事故。P1 包括重要错误、回归或明确缺失的关键验证。P2 是非阻断建议。意见包含位置、触发条件、证据、影响和建议。要求解决所有讨论或未授权读取保护规则时，P2 放在评审摘要并链接代码。
+
+### 配置
+
+把本目录独立安装在 `$HOME/skills/yeying-reviewer`。需要 Linux 或 macOS、Python 3.11+、OpenSSL、Docker、独立 [GitHub App](https://docs.github.com/apps/creating-github-apps) 和受控模型网关。运行用户须能操作 Docker，请使用隔离的专用主机。无需克隆被审项目。
+
+```sh
+cd "$HOME/skills/yeying-reviewer"
+umask 077
+mkdir -p "$HOME/.config/yeying-reviewer"
+cp -n assets/reviewer.toml.example "$HOME/.config/yeying-reviewer/reviewer.toml"
+docker build -t reviewer-client:local assets
+docker image inspect reviewer-client:local --format '{{.Id}}'
+docker network create --driver bridge --internal --subnet 172.28.0.0/24 reviewer-internal
+docker network connect --ip 172.28.0.2 reviewer-internal reviewer-gateway
+```
+
+最后一条命令假定已运行名为 `reviewer-gateway` 的受信任网关。选择不冲突的私有子网。只允许这个网关接入专用网络，限制主机端口访问。网关必须仅转发获准的模型和接口，替换占位凭据，在出口启用 TLS，禁用请求正文日志和任意转发。Codex 使用 `POST /v1/responses`，Claude 使用 `POST /v1/messages?beta=true`，需支持流式响应和结构化输出。配置模型服务密钥只在网关完成。客户端不挂载主机目录，使用只读根文件系统、临时工作区和非特权用户，每轮限时 300 秒。禁止加载未经检查的镜像。
+
+`--config PATH` 优先于 `~/.config/yeying-reviewer/reviewer.toml`。不读取个人 GitHub 或客户端登录配置。配置文件和 App 私钥权限设为 600。将私钥从 App 设置下载到示例指定的位置，替换[模板](assets/reviewer.toml.example)全部示例值。每个 `[[repositories]]` 对应一个明确的仓库和目标分支。
+
+| 字段 | 来源与默认值 |
+| --- | --- |
+| name、id、base_branch | 上游 owner/repo、数字仓库 ID 和准确分支。必填。通过 GitHub 仓库 API 核对 |
+| app_id、installation_id、bot_id、key | 必填。App 设置、仓库安装记录、`GET /users/APP-SLUG[bot]` 的数字 ID 和私钥路径，支持 `~` |
+| mode、read_protection | 默认 dry_run、false。review 提交评审和检查，merge 另行授权合并。读取保护规则需 Administration 只读 |
+| engine、model、image | 必填。codex 或 claude、已授权模型名称和构建得到的 sha256 镜像 ID。失败不切换供应商 |
+| network、gateway_name、gateway_ip、gateway_port | 必填。专用内部桥接网络、网关容器名、静态 IPv4 地址和 HTTP 端口 |
+| policy、rules、max_bytes | 必填的策略版本、从基线 SHA 读取的规范路径列表，默认空列表，完整输入上限默认 96000 字节 |
+| checks、merge_method | 检查名称到 GitHub App 数字 ID 的映射，默认空。合并要求非空且覆盖仓库必需检查。机器人自身检查自动加入。默认 squash，也可用 merge 或 rebase |
+
+App 仅安装到获准仓库，禁用绕过保护。最低读取 Metadata、Contents、Pull requests、Checks、Commit statuses。review 增加 Pull requests 和 Checks 写入。merge 还需 Contents 写入和 `read_protection = true`，控制器仅在准备合并时另取内容写令牌。不得使用贡献者身份自审。
+
+### 运行与恢复
+
+```sh
+python3 scripts/reviewer.py doctor --dry-run
+python3 scripts/reviewer.py preview --repo example-org/sample --number 7
+python3 scripts/reviewer.py run --dry-run
+python3 scripts/reviewer.py status
+python3 scripts/reviewer.py recover --repo example-org/sample --number 7
+python3 -m unittest discover -s tests -v
+```
+
+`doctor` 核验 App、目标、列表和客户端版本。`preview` 展示单个 PR 的评审草稿，`run` 按配置执行一轮。两种演练都会向授权模型发送差异。`--dry-run` 只能收紧权限。退出码 0 表示本轮处理完成，1 表示仍有阻断或失败，2 表示配置或初始化错误。
+
+确认授权后可将以下一行加入该用户的 crontab。确保 cron 的 PATH 包含 Python、OpenSSL 和 Docker，日志文件位于私有目录并定期轮转。
+
+```cron
+*/5 * * * * umask 077 && cd "$HOME/skills/yeying-reviewer" && python3 scripts/reviewer.py run >> "$HOME/.config/yeying-reviewer/run.log" 2>&1
+```
+
+- 配置旁的 `state/receipts.sqlite` 保存私有回执、写入意图和审计。每个仓库和 PR 在单机加锁。`status` 展示最近 100 条中的匹配项，包含提交、模型、可获得的原生会话、问题数量、检查和合并结果。严禁公开回执或私有代码。
+- 版本包含基线、源提交、共同祖先、差异摘要、策略、客户端和模型。变更后重新评审，单纯 CI 变化复用完整结果。超时后自动回读，`recover` 也可只读对账。不能确认远端结果时暂停，保留数据库并由维护者核实。明确拒绝后修复权限再运行。限流遵守服务端等待时间。
+- 一次检查完整 PR，超预算不抽样。尝试按固定版本从 GitHub 文件内容补全缺失文本。二进制、纯重命名、无法还原或统计不符的变更交人工。合并要求检查来源、审批、代码所有者、讨论、冲突和保护规则全部通过。普通合并需要严格同步且基线为共同祖先。队列交 GitHub 原生验收合并组，入队后继续查合并回执。无法识别来源的传统状态检查、未配置的额外要求或同名冲突会阻止自动合并。
+- 上线按仓库依次验证演练、正式评审、自动合并。先在获准测试仓库验证真实模型质量、跨 Fork 审批与检查可见性、新提交使旧审批失效、突发并发和队列必需检查。不要将只在 PR 上运行的检查设为合并组必需检查。停止时暂停 cron，切回只读，撤销授权并保留审计。已入队项目由维护者单独核对和处理。
