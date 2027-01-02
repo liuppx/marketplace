@@ -12,7 +12,7 @@ from controller import run_pr
 from gates import ENQUEUE
 from github_api import Rejected
 from ledger import Ledger
-from review_core import Stop, coverage
+from review_core import Stop, coverage, digest
 from test_evidence import FILE, FINDING, HEAD, PR, REPO, result
 
 BOT = {"id": 20, "login": "reviewer[bot]"}
@@ -156,7 +156,13 @@ class ControllerTests(unittest.TestCase):
             chunk_id=prompt["chunk_id"],
             findings=deepcopy(self.findings) if prompt["chunk_id"] == "review" else [],
             rechecks=[
-                {"id": k, "verdict": self.verdict, "evidence": "已核实去重逻辑"} for k in prompt["verify"]
+                {
+                    "id": k,
+                    "verdict": self.verdict,
+                    "evidence": "已核实去重逻辑",
+                    "counterexample": "检查过冲突分支",
+                }
+                for k in prompt["verify"]
             ],
         )
 
@@ -168,7 +174,8 @@ class ControllerTests(unittest.TestCase):
     def test_mixed_blocker_recheck_and_p2_summary(self):
         self.remote.classic["requiresConversationResolution"] = True
         self.findings = [FINDING, dict(FINDING, severity="P2", title="建议增加日志")]
-        self.tick()
+        with patch("controller.reproduce", return_value={digest(FINDING): FINDING}):
+            self.tick()
         self.assertEqual(self.report["event"], "REQUEST_CHANGES")
         self.assertEqual(self.report["conclusion"], "failure")
         self.assertEqual(len(self.remote.reviews[0]["comments"]), 1)
@@ -192,17 +199,21 @@ class ControllerTests(unittest.TestCase):
 
     def test_previous_unresolved_blocks_clean_run(self):
         self.findings = [FINDING]
-        self.tick()
+        with patch("controller.reproduce", return_value={digest(FINDING): FINDING}):
+            self.tick()
         self.remote.pr["base"]["sha"] = "f" * 40
         self.findings = []
-        with self.assertRaisesRegex(Stop, "旧阻断"):
-            self.tick()
+        self.tick()
+        self.assertEqual(self.report["event"], "PENDING")
+        self.assertIn("旧阻断", next(iter(self.report["manual"].values()))["reason"])
         self.assertEqual(len(self.remote.reviews), 1)
         self.assertEqual(self.remote.checks[-1]["conclusion"], "action_required")
 
     def test_file_level_p1_preserves_severity(self):
         self.findings = [dict(FINDING, severity="P1", side="FILE", line=0)]
-        self.tick("merge")
+        f = self.findings[0]
+        with patch("controller.reproduce", return_value={digest(f): f}):
+            self.tick("merge")
         self.assertEqual(self.report["event"], "REQUEST_CHANGES")
         self.assertIn("P1", self.remote.reviews[0]["body"])
         self.assertFalse(self.remote.pr["merged"])
@@ -227,8 +238,9 @@ class ControllerTests(unittest.TestCase):
         self.findings = [FINDING]
         self.verdict = "uncertain"
         for _ in range(2):
-            with self.assertRaises(Stop):
-                self.tick("merge")
+            self.tick("merge")
+            self.assertEqual(self.report["event"], "PENDING")
+            self.assertEqual(self.report["manual_count"], 1)
         self.assertEqual(len(self.remote.checks), 1)
         self.assertFalse(self.remote.reviews)
 
@@ -386,3 +398,76 @@ class ControllerTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(Stop, "未授权"):
             self.tick("merge")
+
+    def test_same_model_agreement_without_proof_is_not_an_approval_or_a_denial(self):
+        self.findings = [FINDING, dict(FINDING, severity="P2")]
+        for _ in range(2):
+            self.tick("merge")
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.remote.writes), 1)
+        self.assertEqual(self.remote.checks[0]["conclusion"], "action_required")
+        self.assertEqual(self.report["counts"], {"P0": 0, "P1": 0, "P2": 1})
+        self.assertEqual(self.report["manual_count"], 1)
+        self.assertFalse(self.remote.reviews)
+        self.assertFalse(self.remote.pr["merged"])
+
+    def test_independent_verifier_failure_never_falls_back(self):
+        self.findings = [FINDING]
+        self.remote.repo["verifier"] = {"engine": "claude", "model": "second"}
+        primary = Mock(side_effect=self.respond, sessions=["first-session"])
+        secondary = Mock(side_effect=Stop("未完成"), sessions=[])
+        with (
+            patch("controller.Client", side_effect=[primary, secondary]),
+            self.assertRaisesRegex(Stop, "未完成"),
+        ):
+            self.tick("merge")
+        self.assertEqual(primary.call_count, 1)
+        self.assertEqual(secondary.call_count, 1)
+        self.assertEqual(self.report["passes"][1]["engine"], "claude")
+        self.assertFalse(self.remote.reviews)
+        self.assertEqual(self.remote.checks[0]["conclusion"], "action_required")
+
+    def test_verifier_change_invalidates_cache(self):
+        self.findings = [dict(FINDING, severity="P2")]
+        self.tick("dry_run")
+        version = self.report["version"]
+        self.remote.repo["verifier"] = {"engine": "claude", "model": "second"}
+        self.tick("dry_run")
+        self.assertNotEqual(self.report["version"], version)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual([s["model"] for s in self.report["passes"]], ["example", "second"])
+
+    def test_reproduced_rule_vs_model_disagreement_is_pending(self):
+        self.verdict = "refuted"
+        with patch("controller.reproduce", return_value={digest(FINDING): FINDING}):
+            self.tick("merge")
+        self.assertEqual(self.report["event"], "PENDING")
+        self.assertFalse(self.remote.reviews)
+        self.assertFalse(self.remote.pr["merged"])
+
+    def test_public_poll_checks_live_version_without_collecting_identical_diff(self):
+        self.tick("dry_run")
+        with patch.object(self.remote, "evidence", wraps=self.remote.evidence) as collect:
+            self.tick("dry_run")
+            collect.assert_not_called()
+            self.remote.pr["head"]["sha"] = "9" * 40
+            self.tick("dry_run")
+            self.assertEqual(collect.call_count, 1)
+            self.remote.repo["policy"] = "another-policy"
+            self.tick("dry_run")
+            self.assertEqual(collect.call_count, 2)
+
+    def test_missing_material_is_diagnosable_but_cannot_be_reused(self):
+        def incomplete(prompt):
+            return dict(
+                ControllerTests.respond(self, prompt), complete=False, missing=["baseline token=secretvalue"]
+            )
+
+        with patch.object(self, "respond", side_effect=incomplete), self.assertRaises(Stop):
+            self.tick("dry_run")
+        version = self.report["version"]
+        diagnostic = self.ledger.diagnostic(version)
+        self.assertNotIn("secretvalue", diagnostic["missing"][0])
+        self.assertIsNone(self.ledger.fetch(version))
+        self.tick("dry_run")
+        self.assertEqual(len(self.calls), 2)

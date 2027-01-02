@@ -148,7 +148,12 @@ RESULT = obj(
     missing=array(TEXT),
     findings=array(FINDING),
     rechecks=array(
-        obj(id=TEXT, verdict={"type": "string", "enum": ["confirmed", "refuted", "uncertain"]}, evidence=TEXT)
+        obj(
+            id=TEXT,
+            verdict={"type": "string", "enum": ["confirmed", "refuted", "uncertain"]},
+            evidence=TEXT,
+            counterexample=TEXT,
+        )
     ),
 )
 
@@ -189,31 +194,75 @@ def clean(value):
     )
 
 
-def inspect_review(call, version, files, changed, rules, previous):
-    """One bounded, complete chunk. Never sample a PR or treat absent output as clean."""
-    ids = [f"file-{i}" for i in range(len(files))]
-    context = {"version": version, "rules": rules, "files": dict(zip(ids, files))}
+def groups(files, limit):
+    """Keep adjacent files together. No truncation or splitting within a file."""
+    parts = []
+    size = 0
+    for index, item in enumerate(files):
+        cost = len(json.dumps(item, ensure_ascii=False).encode())
+        require(not limit or cost <= limit, "单个文件超过分组上限，需人工核实")
+        if not parts or (limit and size + cost > limit):
+            parts.append({})
+            size = 0
+        parts[-1][f"file-{index}"] = item
+        size += cost
+    require(0 < len(parts) <= 8, "文件分组为空或超过 8 组，需人工核实")
+    return parts
 
-    def check(phase, expected):
-        result = call(dict(**context, chunk_id=phase, verify=expected))
+
+def inspect_review(
+    call, version, files, changed, rules, previous, *, verify_call=None, reproduced=None, batch_bytes=0
+):
+    """All groups must complete before a result can be returned."""
+    parts = groups(files, batch_bytes)
+    inventory = {key: f["filename"] for group in parts for key, f in group.items()}
+    require(set(inventory.values()) == set(changed) and len(inventory) == len(changed), "分组文件覆盖不一致")
+    findings, checks, manual = {}, {}, {}
+    for index, group in enumerate(parts, 1):
+        paths = {item["filename"] for item in group.values()}
+        scope = {path: changed[path] for path in paths}
+        old = {
+            k: v
+            for k, v in previous.items()
+            if v["path"] in paths or (index == 1 and v["path"] not in changed)
+        }
+        proofs = {k: v for k, v in (reproduced or {}).items() if v["path"] in paths}
+        context = {
+            "version": version if len(parts) == 1 else digest([version, index, list(group)]),
+            "rules": rules,
+            "files": group,
+            "inventory": inventory,
+            "part": index,
+            "total_parts": len(parts),
+        }
+        accepted, decisions, pending = review_part(call, verify_call or call, context, scope, old, proofs)
+        require(checks.keys().isdisjoint(decisions), "跨组重复问题")
+        findings.update(accepted)
+        checks.update(decisions)
+        manual.update(pending)
+    return findings, checks, manual
+
+
+def review_part(call, verify_call, context, changed, previous, reproduced):
+    version = context["version"]
+    ids = list(context["files"])
+
+    def check(client, phase, expected):
+        result = client(dict(**context, chunk_id=phase, verify=expected))
         validate(result)
+        require(result["version"] == version and result["chunk_id"] == phase, f"{phase} 版本或阶段不匹配")
         require(
-            result["version"] == version
-            and result["chunk_id"] == phase
-            and result["complete"]
-            and not result["missing"]
-            and sorted(result["reviewed"]) == sorted(ids),
-            "版本或评审范围不完整",
+            sorted(result["reviewed"]) == sorted(ids), f"{phase} 文件覆盖不完整或重复，预期 {len(ids)} 个文件"
+        )
+        require(
+            result["complete"] and not result["missing"],
+            f"第 {context['part']} 组 {phase} 材料不足，需人工核实",
         )
         rechecks = result["rechecks"]
-        require(
-            sorted(c["id"] for c in rechecks) == sorted(expected)
-            and all(c["verdict"] != "uncertain" for c in rechecks),
-            "复核不完整或存在疑点",
-        )
+        require(sorted(c["id"] for c in rechecks) == sorted(expected), "复核 ID 缺失、重复或未知")
         return result["findings"], {c["id"]: c for c in rechecks}
 
-    candidates, _ = check("review", {})
+    candidates, _ = check(call, "review", {})
     proposed = {}
     for f in candidates:
         path, side, line = f["path"], f["side"], f["line"]
@@ -225,18 +274,36 @@ def inspect_review(call, version, files, changed, rules, previous):
             f[key] = clean(f[key])
             require(f[key].strip(), "问题证据为空")
         proposed[digest(f)] = f
-    # Prior blockers survive until the independent second pass explicitly refutes them.
-    verify = {**previous, **proposed}
-    if not verify:
-        return {}, {}
-    extra, verdicts = check("verify", verify)
+
+    expected = {**previous, **proposed, **reproduced}
+    if not expected:
+        return {}, {}, {}
+    extra, verdicts = check(verify_call, "verify", expected)
     require(not extra, "复核发现新问题，需人工确认")
-    confirmed = {}
-    for key, f in verify.items():
-        if verdicts[key]["verdict"] == "confirmed":
-            require(key in proposed, "旧阻断问题仍存在且未在当前版本定位")
-            confirmed[key] = f
-    return confirmed, {k: [v["verdict"], clean(v["evidence"])] for k, v in verdicts.items()}
+    confirmed, rechecks, manual = {}, {}, {}
+    for key, finding in expected.items():
+        decision = verdicts[key]
+        verdict = decision["verdict"]
+        rechecks[key] = {
+            "verdict": verdict,
+            "evidence": clean(decision["evidence"]),
+            "counterexample": clean(decision["counterexample"]),
+        }
+        if verdict == "uncertain":
+            reason = "复核存在疑点"
+        elif key in reproduced and verdict != "confirmed":
+            reason = "本地复现与模型判断不一致"
+        elif verdict == "refuted":
+            continue
+        elif key in reproduced or finding["severity"] == "P2":
+            confirmed[key] = finding
+            continue
+        elif key not in proposed:
+            reason = "旧阻断问题仍存在且未在当前版本定位"
+        else:
+            reason = "阻断结论缺少独立复现证据"
+        manual[key] = {"finding": finding, "reason": reason}
+    return confirmed, rechecks, manual
 
 
 def blockers(findings):

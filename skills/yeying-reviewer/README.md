@@ -6,8 +6,8 @@ Run scheduled reviews on one trusted host. The controller discovers open pull re
 
 | Result | Formal review and check | Next action |
 | --- | --- | --- |
-| P0 or P1 | REQUEST_CHANGES and failure | Wait for a new revision |
-| Only P2 or no findings | APPROVE and success | Keep suggestions and separately evaluate merge requirements in merge mode |
+| Independently reproduced and verified P0 or P1 | REQUEST_CHANGES and failure | Wait for a new revision |
+| No pending findings and only P2 or no findings | APPROVE and success | Keep suggestions and separately evaluate merge requirements in merge mode |
 | Missing evidence, client failure or uncertainty | Withhold approval. Publish action_required when authorized and still current | Investigate or retry next tick |
 
 P0 covers serious financial, data, access or availability incidents. P1 covers significant bugs, regressions and clearly missing critical verification. P2 suggestions are nonblocking. Feedback includes location, trigger, evidence, impact and a proposed fix. When conversations must be resolved or rule access is unavailable, P2 suggestions appear in the summary with links.
@@ -50,6 +50,24 @@ Set `auth = "public"` for the repository in the example and remove app_id, insta
 
 If authorized to use the community Router, run the [optional Codex relay](assets/router_gateway.py) as `python3 -I router_gateway.py INTERNAL_IP PORT MODEL` inside a dedicated gateway container. Supply the Router credential on the first line of standard input. Use a read-only filesystem and bind the internal network address without exposing host ports. Attach only the gateway to a separate controlled egress network. It forwards text streams for a single model to `https://router.yeying.pub/v1/responses` and removes client tool declarations. Keep credentials out of arguments, images and review containers. Verify access to the chosen model in the account's catalog before running.
 
+### Verification and human review
+
+The verifier must consider a counterexample and explain its evidence. Agreement between models alone leaves P0/P1 candidates pending human verification. With pending items and no independently proven blocker, the controller records `PENDING` and withholds formal review and merge. If a proven blocker also exists, it publishes only confirmed findings and preserves the pending list locally.
+
+| Optional configuration | Behavior |
+| --- | --- |
+| `[repositories.verifier]` | Defaults to a fresh session with the primary client. Specify engine, model, image, network, gateway_name, gateway_ip and gateway_port together to authorize a second Codex model or Claude. Both services must be approved for this data. Failure stops the review without fallback |
+| `batch_bytes` | Default 0 for one group. A positive value groups whole files by serialized byte size in order, up to eight groups. Rules, inventory, patches and verification inputs must still fit max_bytes per call. Missing files, critical dependencies or stale versions prevent approval |
+| `contracts` | Defaults to empty. Up to 20 operator-defined data checks with path, a key array for nested fields, scalar equals and severity. Use non-sensitive public values only. See the [example](assets/reviewer.toml.example) |
+
+Independent automated evidence currently covers JSON and TOML regressions. The controller reads immutable merge-base and head blobs and checks whether a previously satisfied constraint has stopped holding because of a missing path, field, type or value change. A model disagreement requires human review. No PR code or model-supplied commands run. Other business logic claims need manual reproduction. With no contracts, all model-only blockers require human verification.
+
+In `status`, counts covers confirmed findings only. Inspect manual_count separately. Use the full version from status to read the private receipt. Maintainers verify triggers, counterexamples and observations on the original PR. A new revision rechecks unresolved issues. Repeated polling cannot publish pending findings. Diagnostics for incomplete reviews remain separate from reusable results.
+
+```sh
+python3 scripts/reviewer.py explain --repo example-org/sample --number 7 --version "$VERSION"
+```
+
 ### Operations and recovery
 
 ```sh
@@ -71,5 +89,5 @@ Once authorized, add this entry to the service user's crontab. Include Python, O
 
 - `state/receipts.sqlite` beside the config stores private receipts, intents and audit events. A local lock serializes each PR. `status` filters the last 100 events showing revision, model, available session IDs, counts and GitHub results. Keep code and receipts private.
 - Base, head, merge base, diff digest, policy, client and model bind a review. CI-only changes reuse valid results. Timeouts trigger reconciliation on the next run. `recover` reads the remote state without publishing. Keep the database intact and investigate ambiguous results. Fix explicit permission refusals before retrying. Server rate limits pause polling.
-- Review the full PR in one bounded input. Missing text patches may be rebuilt from immutable GitHub contents. Oversize, binary, metadata-only or inconsistent changes require human review. Check sources, approvals, owners, discussions, conflicts and branch rules gate merging. Direct merging requires strict synchronization and an up-to-date base. GitHub validates merge groups in its native queue. The controller tracks entries until a merge receipt is available. Unattributed legacy statuses, unconfigured requirements and name collisions block automatic merging.
+- Complete every bounded group before reaching a verdict. Missing text patches may be rebuilt from immutable GitHub contents. Oversize, binary, metadata-only or inconsistent changes require human review. Check sources, approvals, owners, discussions, conflicts and branch rules gate merging. Direct merging requires strict synchronization and an up-to-date base. GitHub validates merge groups in its native queue. The controller tracks entries until a merge receipt is available. Unattributed legacy statuses, unconfigured requirements and name collisions block automatic merging.
 - Roll out read-only, then review, then merge per repository. Verify real model quality, fork approvals and check visibility, stale approval dismissal, concurrency and queue checks in an authorized test repository first. Avoid requiring PR-only checks on merge groups. To stop, suspend cron, revert to dry_run, revoke credentials, retain the audit and inspect outstanding queue entries separately.

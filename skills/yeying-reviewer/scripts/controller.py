@@ -1,11 +1,13 @@
 """Controller owns decisions. Neither model has a GitHub identity."""
 
+from contracts import reproduce
 from gates import ENQUEUE, can_merge, protection
 from github_api import GitHub, RateLimit, Rejected, current
 from model_client import INSTRUCTIONS, WORKER, Client
 from review_core import (
     Stop,
     blockers,
+    clean,
     digest,
     inspect_review,
     positive,
@@ -197,35 +199,65 @@ def merge(api, ledger, report):
 
 def evaluate(api, ledger, report, pr, client):
     repo = api.repo
+    # Only an immutable, successful read-only capture can skip re-fetching the
+    # full diff. The caller still checks the live PR before and after this step.
+    policy = {k: v for k, v in repo.items() if k not in {"key", "mode"}}
+    manifest = digest(["yeying-reviewer-v2", report, policy, INSTRUCTIONS, WORKER])
+    if report["preview"]:
+        cached = ledger.preview(repo["id"], report["number"], manifest)
+        if cached:
+            report.update(cached)
+            return
     ancestor, files, changed, rules = api.evidence(pr)
-    report.update(ancestor=ancestor, files=len(files), diff=digest(files))
-    report["version"] = digest(
-        [
-            "yeying-reviewer-v1",
-            report,
-            repo["app_id"],
-            repo["bot_id"],
-            repo["engine"],
-            repo["model"],
-            repo["image"],
-            repo["policy"],
-            rules,
-            INSTRUCTIONS,
-            WORKER,
-        ]
-    )
+    report.update(ancestor=ancestor, files=len(files), diff=digest(files), manifest=manifest)
+    report["version"] = digest([manifest, ancestor, report["diff"], rules])
     saved = ledger.fetch(report["version"])
     if saved:
         report.update(saved)
         return
     current(api, report["number"], report)
-    findings, rechecks = inspect_review(
-        client, report["version"], files, changed, rules, ledger.previous(report)
+    reproduced = reproduce(api, report, files)
+    report["reproduced"] = list(reproduced)
+    verifier = repo.get("verifier") or {}
+    report["passes"] = []
+
+    def invoke(data):
+        settings = repo | verifier if data["chunk_id"] == "verify" else repo
+        selected = Client(settings) if settings is not repo else client
+        count = len(selected.sessions)
+        try:
+            response = selected(data)
+            if isinstance(response, dict) and isinstance(response.get("missing"), list):
+                report["missing"] = [clean(m)[:300] for m in response["missing"][:5] if isinstance(m, str)]
+            return response
+        finally:
+            report["passes"].append(
+                {
+                    "phase": data["chunk_id"],
+                    "part": data["part"],
+                    "total_parts": data["total_parts"],
+                    "engine": settings["engine"],
+                    "model": settings["model"],
+                    "session": selected.sessions[-1] if len(selected.sessions) > count else "未取得",
+                }
+            )
+            report["sessions"] = [v["session"] for v in report["passes"]]
+
+    findings, rechecks, manual = inspect_review(
+        invoke,
+        report["version"],
+        files,
+        changed,
+        rules,
+        ledger.previous(report),
+        reproduced=reproduced,
+        batch_bytes=repo.get("batch_bytes", 0),
     )
     report.update(
         findings=findings,
         rechecks=rechecks,
-        sessions=client.sessions,
+        manual=manual,
+        manual_count=len(manual),
         counts={
             level: sum(f["severity"] == level for f in findings.values()) for level in ("P0", "P1", "P2")
         },
@@ -238,6 +270,13 @@ def evaluate(api, ledger, report, pr, client):
             for f in files
         },
     )
+    if manual and not blockers(findings):
+        report.update(
+            event="PENDING", conclusion="action_required", reason=f"有 {len(manual)} 项待人工核实，未提交评审"
+        )
+        current(api, report["number"], report)
+        ledger.save(report)
+        return
     inline = False
     if repo["read_protection"] and any(f["severity"] == "P2" for f in findings.values()):
         inline = not protection(api, report)["conversations"]
@@ -274,7 +313,9 @@ def run_pr(api, ledger, report, *, recover=False):
         except RateLimit:
             raise
         except (Stop, ValueError, TypeError, KeyError, OSError) as exc:
-            report["sessions"] = client.sessions
+            if "version" in report and report.get("missing"):
+                ledger.incomplete(report)
+            report.setdefault("sessions", client.sessions)
             if not report["preview"]:
                 reason = str(exc) if isinstance(exc, Stop) else "评审证据异常"
                 failure = dict(report, reason=reason, conclusion="action_required")
@@ -294,6 +335,10 @@ def run_pr(api, ledger, report, *, recover=False):
                 report.update(check_id=failure["check_id"], conclusion="action_required")
             raise
         current(api, number, report)
+        if report["event"] == "PENDING":
+            if not report["preview"]:
+                ensure_check(api, ledger, report)
+            return report["reason"]
         if report["preview"]:
             return "只读预览，未写入 GitHub"
         reviews = api.pages(f"/pulls/{number}/reviews")

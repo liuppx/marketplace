@@ -24,6 +24,7 @@ class Ledger:
         CREATE TABLE IF NOT EXISTS runs(
           version TEXT PRIMARY KEY, repo INTEGER, pr INTEGER, data TEXT, pending TEXT);
         CREATE TABLE IF NOT EXISTS audit(time TEXT, data TEXT);
+        CREATE TABLE IF NOT EXISTS diagnostics(version TEXT PRIMARY KEY,data TEXT);
         CREATE TABLE IF NOT EXISTS cooldown(until INTEGER);
         """)
 
@@ -61,18 +62,38 @@ class Ledger:
             )
         ]
 
+    def incomplete(self, report):
+        # Diagnostics are never eligible for the result cache.
+        self.db.execute(
+            "INSERT OR REPLACE INTO diagnostics VALUES(?,?)", (report["version"], json.dumps(report))
+        )
+
+    def diagnostic(self, version):
+        row = self.db.execute("SELECT data FROM diagnostics WHERE version=?", (version,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def preview(self, repo_id, number, manifest):
+        row = self.db.execute(
+            "SELECT data FROM runs WHERE repo=? AND pr=? AND pending IS NULL ORDER BY rowid DESC LIMIT 1",
+            (repo_id, number),
+        ).fetchone()
+        if row:
+            saved = json.loads(row[0])
+            if saved.get("preview") and saved.get("manifest") == manifest:
+                return saved
+        return None
+
     def previous(self, report):
         for (row,) in self.db.execute(
             "SELECT data FROM runs WHERE repo=? AND pr=? ORDER BY rowid DESC",
             (report["id"], report["number"]),
         ):
             other = json.loads(row)
-            if (
-                "payload" in other
-                and other.get("conclusion") != "action_required"
-                and other["preview"] == report["preview"]
-            ):
-                return blockers(other["findings"])
+            if ("payload" in other or other.get("event") == "PENDING") and other["preview"] == report[
+                "preview"
+            ]:
+                prior = {k: item["finding"] for k, item in other.get("manual", {}).items()}
+                return blockers(prior | other["findings"])
         return {}
 
     def log(self, repo, status, report):
@@ -84,6 +105,8 @@ class Ledger:
             "version",
             "event",
             "counts",
+            "manual_count",
+            "passes",
             "sessions",
             "check_id",
             "review_id",

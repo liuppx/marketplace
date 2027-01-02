@@ -12,6 +12,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+from contracts import validate_contracts
 from controller import run_pr
 from github_api import GitHub, RateLimit, private
 from ledger import Ledger
@@ -20,6 +21,21 @@ from review_core import Stop, positive, require, valid_path
 
 ERRORS = (Stop, OSError, ValueError, TypeError, LookupError, sqlite3.Error, subprocess.SubprocessError)
 DEFAULT = "~/.config/yeying-reviewer/reviewer.toml"
+
+
+def validate_client(repo):
+    require(
+        repo["engine"] in ("codex", "claude")
+        and positive(repo["gateway_port"])
+        and 0 < repo["gateway_port"] <= 65535
+        and ipaddress.IPv4Address(repo["gateway_ip"]).is_private
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", repo["image"])
+        and all(
+            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}", repo[k])
+            for k in ("model", "policy", "network", "gateway_name")
+        ),
+        "模型、规则或隔离配置无效",
+    )
 
 
 def repositories(path):
@@ -40,6 +56,9 @@ def repositories(path):
             "max_bytes": 96000,
             "merge_method": "squash",
             "checks": {},
+            "contracts": [],
+            "batch_bytes": 0,
+            "verifier": None,
         }
         required = {
             "name",
@@ -93,17 +112,24 @@ def repositories(path):
         require(
             isinstance(repo["rules"], list)
             and all(valid_path(v) for v in repo["rules"])
-            and repo["engine"] in ("codex", "claude")
-            and 1024 <= repo["max_bytes"] <= 500000
-            and 0 < repo["gateway_port"] <= 65535
-            and ipaddress.IPv4Address(repo["gateway_ip"]).is_private
-            and re.fullmatch(r"sha256:[0-9a-f]{64}", repo["image"])
-            and all(
-                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}", repo[k])
-                for k in ("model", "policy", "network", "gateway_name")
-            ),
-            "模型、规则或隔离配置无效",
+            and 1024 <= repo["max_bytes"] <= 500000,
+            "规则路径或输入限额无效",
         )
+        validate_client(repo)
+        require(
+            type(repo["batch_bytes"]) is int and 0 <= repo["batch_bytes"] <= repo["max_bytes"],
+            "文件分组上限不合法",
+        )
+        validate_contracts(repo["contracts"])
+        verifier = repo["verifier"]
+        if verifier is not None:
+            require(
+                isinstance(verifier, dict)
+                and verifier.keys()
+                == {"engine", "model", "image", "network", "gateway_name", "gateway_ip", "gateway_port"},
+                "独立复核必须显式指定客户端、模型、镜像和隔离网关",
+            )
+            validate_client(repo | verifier)
         yield repo
 
 
@@ -118,6 +144,8 @@ def tick(repo, args, ledger):
     api = GitHub(repo)
     if args.action == "doctor":
         Client(repo).doctor()
+        if repo.get("verifier"):
+            Client(repo | repo["verifier"]).doctor()
         numbers = api.discover()
         print(ledger.log(repo, f"客户端与仓库检查通过，发现 {len(numbers)} 个候选 PR", {}))
         return 0
@@ -136,7 +164,13 @@ def tick(repo, args, ledger):
         try:
             status = run_pr(api, ledger, report, recover=args.action == "recover")
             if args.action == "preview":
-                print(json.dumps(report["payload"], ensure_ascii=False, indent=2))
+                print(
+                    json.dumps(
+                        report.get("payload") or {"manual": report.get("manual")},
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
         except ERRORS as exc:
             status = failure(exc, ledger)
             rc = 1
@@ -148,8 +182,9 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default=DEFAULT)
-    parser.add_argument("action", choices=["doctor", "preview", "run", "status", "recover"])
+    parser.add_argument("action", choices=["doctor", "preview", "run", "status", "recover", "explain"])
     parser.add_argument("--repo")
+    parser.add_argument("--version")
     parser.add_argument("--number", type=int)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -161,6 +196,29 @@ def main():
     repos = [r for r in list(repositories(path)) if not args.repo or args.repo == r["name"]]
     require(repos, "目标不在授权清单")
     ledger = Ledger(path.parent / "state")
+    if args.action == "explain":
+        if not (args.repo and args.number and args.version):
+            parser.error("explain 需要 --repo、--number 和 --version")
+        saved = ledger.fetch(args.version) or ledger.diagnostic(args.version)
+        require(
+            saved and saved["id"] == repos[0]["id"] and saved["number"] == args.number, "无匹配的本地回执"
+        )
+        fields = (
+            "version",
+            "base",
+            "head",
+            "event",
+            "conclusion",
+            "counts",
+            "findings",
+            "manual",
+            "missing",
+            "rechecks",
+            "passes",
+            "reproduced",
+        )
+        print(json.dumps({k: saved.get(k) for k in fields}, ensure_ascii=False, indent=2))
+        return 0
     if args.action == "status":
         for (row,) in ledger.db.execute("SELECT data FROM audit ORDER BY rowid DESC LIMIT 100"):
             record = json.loads(row)

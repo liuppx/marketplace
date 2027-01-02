@@ -157,7 +157,7 @@ class ModelTests(unittest.TestCase):
         ):
             with self.subTest(response=response), self.assertRaises(Stop):
                 self.review(response)
-        self.assertEqual(self.review(result()), ({}, {}))
+        self.assertEqual(self.review(result()), ({}, {}, {}))
 
     def test_reject_unverified_locations_and_unclassified(self):
         for bad in (
@@ -194,7 +194,7 @@ class ModelTests(unittest.TestCase):
             with patch.object(
                 client, "invoke", return_value=json.dumps(["uuid", json.dumps(result())]).encode()
             ):
-                self.assertEqual(self.review(client({})), ({}, {}))
+                self.assertEqual(self.review(client({})), ({}, {}, {}))
                 self.assertEqual(client.sessions, ["uuid"])
 
     def test_refuse_non_internal_network(self):
